@@ -1,0 +1,3616 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Gajahmada Hotel PMS</title>
+
+<script>
+  // Show any load/runtime error directly on the page instead of a blank screen
+  window.addEventListener("error", function (e) {
+    var box = document.getElementById("boot-error");
+    if (!box) return;
+    box.style.display = "block";
+    box.innerHTML += "<div style='margin-bottom:8px'>" + (e.message || e) + "</div>";
+  });
+  window.addEventListener("unhandledrejection", function (e) {
+    var box = document.getElementById("boot-error");
+    if (!box) return;
+    box.style.display = "block";
+    box.innerHTML += "<div style='margin-bottom:8px'>" + (e.reason && e.reason.message ? e.reason.message : e.reason) + "</div>";
+  });
+</script>
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js"></script>
+<style>
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .animate-spin { animation: spin 1s linear infinite; }
+  html, body { margin:0; padding:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #root { min-height: 100vh; }
+  #boot-error {
+    display: none; position: fixed; inset: 0; z-index: 9999; overflow: auto;
+    background: #FFF3F3; color: #7A1212; padding: 24px; font: 13px/1.5 monospace;
+    border-top: 6px solid #C62828;
+  }
+  #boot-error h2 { font-family: system-ui, sans-serif; font-size: 16px; margin: 0 0 12px; }
+</style>
+</head>
+<body>
+<div id="boot-error"><h2>Halaman gagal dimuat — detail teknis:</h2></div>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback } = React;
+
+/* ---------------- storage polyfill: localStorage instead of Claude's window.storage ---------------- */
+window.storage = {
+  async get(key, shared) {
+    try {
+      const raw = localStorage.getItem((shared ? "shared:" : "") + key);
+      if (raw === null) return null;
+      return { key, value: raw, shared: !!shared };
+    } catch (e) { return null; }
+  },
+  async set(key, value, shared) {
+    localStorage.setItem((shared ? "shared:" : "") + key, value);
+    return { key, value, shared: !!shared };
+  },
+  async delete(key, shared) {
+    localStorage.removeItem((shared ? "shared:" : "") + key);
+    return { key, deleted: true, shared: !!shared };
+  },
+  async list(prefix, shared) {
+    const p = (shared ? "shared:" : "") + (prefix || "");
+    const keys = Object.keys(localStorage).filter(k => k.startsWith(p));
+    return { keys, prefix, shared: !!shared };
+  },
+};
+
+/* ---------------- lightweight icon shims (no external icon package needed) ---------------- */
+const IconBase = ({ children, size = 16, className = "", style = {}, ...props }) => (
+  <span
+    className={className}
+    style={{ fontSize: size, lineHeight: 1, display: "inline-block", width: size, textAlign: "center", ...style }}
+    {...props}
+  >{children}</span>
+);
+const mkIcon = (glyph) => (p) => <IconBase {...p}>{glyph}</IconBase>;
+const LayoutGrid = mkIcon("▦");
+const CalendarDays = mkIcon("📅");
+const BedDouble = mkIcon("🛏");
+const ClipboardList = mkIcon("📋");
+const Sparkles = mkIcon("✨");
+const Wrench = mkIcon("🔧");
+const Settings = mkIcon("⚙");
+const Users = mkIcon("👥");
+const Building2 = mkIcon("🏢");
+const Tags = mkIcon("🏷");
+const Palette = mkIcon("🎨");
+const LogOut = mkIcon("⏻");
+const Search = mkIcon("🔍");
+const Plus = mkIcon("+");
+const ChevronLeft = mkIcon("‹");
+const ChevronRight = mkIcon("›");
+const X = mkIcon("✕");
+const Check = mkIcon("✓");
+const AlertTriangle = mkIcon("⚠");
+const Camera = mkIcon("📷");
+const PenLine = mkIcon("✍");
+const Receipt = mkIcon("🧾");
+const DoorOpen = mkIcon("🚪");
+const Star = mkIcon("★");
+const TrendingUp = mkIcon("📈");
+const UserCheck = mkIcon("🧑‍💼");
+const UserX = mkIcon("🚫");
+const Loader2 = mkIcon("⏳");
+const ImageIcon = mkIcon("🖼");
+const Trash2 = mkIcon("🗑");
+const Pencil = mkIcon("✎");
+const ShieldCheck = mkIcon("🛡");
+const ListChecks = mkIcon("☑");
+const Wifi = mkIcon("📶");
+const WifiOff = mkIcon("📵");
+
+
+/* ---------------------------------------------------------------
+   GAJAHMADA HOTEL PMS — frontend prototype
+   Persistence: window.storage (personal, per-user, key-value)
+   Everything below is configuration-driven from `settings`,
+   `rooms`, `roomTypes`, `departments`, `employees` — nothing about
+   Gajahmada Hotel is hard-coded into components.
+----------------------------------------------------------------*/
+
+const STORAGE_KEY = "gajahmada-pms-state-v1";
+
+const uid = (p = "") => p + Math.random().toString(36).slice(2, 9);
+const fmtIDR = (n) =>
+  "Rp " + Math.round(n).toLocaleString("id-ID");
+const fmtDate = (d) => {
+  const dt = new Date(d);
+  return dt.toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" });
+};
+const addDays = (d, n) => {
+  const dt = new Date(d);
+  dt.setDate(dt.getDate() + n);
+  return dt.toISOString().slice(0, 10);
+};
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const dateRange = (start, days) => Array.from({ length: days }, (_, i) => addDays(start, i));
+
+/* ---------------- default seed data (all editable at runtime) --------------- */
+
+const seedRoomTypes = [
+  { id: "rt1", name: "RedDoorz Room", code: "RD", color: "#FF6B00", baseRate: 135000, maxAdult: 2, maxChild: 1 },
+  { id: "rt2", name: "Superior", code: "SUP", color: "#2E7D32", baseRate: 175000, maxAdult: 2, maxChild: 1 },
+  { id: "rt3", name: "Deluxe Double", code: "DLX", color: "#0D6EFD", baseRate: 225000, maxAdult: 2, maxChild: 2 },
+];
+
+const seedRooms = [
+  ...["201","202","203","204","205"].map((n,i)=>({ id: uid("rm"), number:n, floor:2, typeId:"rt1", status: i%4===0?"OCC": i%3===0?"VD":"VC" })),
+  ...["206","207","208","209","210"].map((n,i)=>({ id: uid("rm"), number:n, floor:2, typeId:"rt1", status: i===1?"OCC": i===3?"OOO":"VC" })),
+  ...["301","302","303","304","305"].map((n,i)=>({ id: uid("rm"), number:n, floor:3, typeId:"rt2", status: i%2===0?"OCC":"VC" })),
+  ...["306","307","308"].map((n,i)=>({ id: uid("rm"), number:n, floor:3, typeId:"rt2", status:"VC" })),
+  ...["401","402","403"].map((n,i)=>({ id: uid("rm"), number:n, floor:4, typeId:"rt3", status:i===0?"OCC":"VD" })),
+];
+
+const seedDepartments = [
+  "Management / General Manager","Front Office","Reservation","Housekeeping",
+  "Engineering / Maintenance","Food & Beverage","Finance / Accounting","Human Resources"
+].map(name => ({ id: uid("dp"), name }));
+
+const MASTER_USERNAME = "Gajahmada@Master";
+const MASTER_PASSWORD = "GajahmadaMaster@2013";
+
+const seedEmployees = [
+  { id: uid("emp"), name:"Rian Saputra", role:"Master", dept: seedDepartments[0].id, username: MASTER_USERNAME, password: MASTER_PASSWORD, status:"Active" },
+  { id: uid("emp"), name:"Amelia Kurniawati", role:"Front Office Manager", dept: seedDepartments[1].id, username:"amelia", password:"amelia123", status:"Active" },
+  { id: uid("emp"), name:"Jefri Aldo", role:"Receptionist", dept: seedDepartments[1].id, username:"jefri", password:"jefri123", status:"Active" },
+  { id: uid("emp"), name:"Muh Mulhim", role:"Housekeeping Supervisor", dept: seedDepartments[3].id, username:"mulhim", password:"mulhim123", status:"Active" },
+];
+
+const ALL_MODULES = [
+  { key: "dashboard", label: "Dashboard" },
+  { key: "roomchart", label: "Room Chart" },
+  { key: "bookings", label: "Booking List" },
+  { key: "checkin", label: "Check-In" },
+  { key: "guestlist", label: "Guest List" },
+  { key: "roomsummary", label: "Room Summary" },
+  { key: "folio", label: "Folio" },
+  { key: "housekeeping", label: "Housekeeping" },
+  { key: "maintenance", label: "Maintenance" },
+  { key: "finance", label: "Finance" },
+  { key: "invoice", label: "Invoice & Inventory" },
+];
+
+const seedRoles = [
+  { id: uid("role"), name: "Master", isMaster: true, permissions: ALL_MODULES.map(m=>m.key) },
+  { id: uid("role"), name: "Front Office Manager", isMaster: false, permissions: ["dashboard","roomchart","bookings","checkin","guestlist","roomsummary","folio","housekeeping"] },
+  { id: uid("role"), name: "Receptionist", isMaster: false, permissions: ["dashboard","roomchart","bookings","checkin","guestlist","roomsummary","folio"] },
+  { id: uid("role"), name: "Housekeeping Supervisor", isMaster: false, permissions: ["dashboard","housekeeping"] },
+  { id: uid("role"), name: "Finance Manager", isMaster: false, permissions: ["dashboard","folio","finance","invoice"] },
+];
+
+const seedRoomStatuses = [
+  { code: "VC", label: "Vacant Clean", bg: "#E8F5E9", fg: "#2E7D32" },
+  { code: "VD", label: "Vacant Dirty", bg: "#FFF3E0", fg: "#E65100" },
+  { code: "OCC", label: "Occupied", bg: "#FFEBEE", fg: "#C62828" },
+  { code: "OOO", label: "Out of Order", bg: "#ECEFF1", fg: "#455A64" },
+  { code: "RES", label: "Reserved", bg: "#FFF8E1", fg: "#F9A825" },
+  { code: "CLEANING", label: "Cleaning in Progress", bg: "#E1F5FE", fg: "#0277BD" },
+  { code: "OOS", label: "Out of Service", bg: "#F3E5F5", fg: "#6A1B9A" },
+];
+
+function seedBookings(rooms) {
+  const guests = ["JefriAldo Guest","Muh Mulhim","Amelia Kurniawati","Siti Rahma","Andi Wijaya","Cynthia Lee"];
+  const sources = ["Agoda","RedPartners","Direct","Booking.com","Walk-in"];
+  const start = addDays(todayISO(), -1);
+  let list = [];
+  rooms.slice(0, 9).forEach((r, i) => {
+    const ci = addDays(start, i % 5);
+    const nights = 1 + (i % 3);
+    list.push({
+      id: uid("bk"),
+      bid: "GMH-" + (20260800 + i),
+      guestName: guests[i % guests.length],
+      roomId: r.id,
+      checkIn: ci,
+      checkOut: addDays(ci, nights),
+      source: sources[i % sources.length],
+      status: i % 4 === 0 ? "Checked-in" : i % 4 === 1 ? "Checked-out" : i % 4 === 2 ? "Confirmed" : "Pending",
+      paymentStatus: i % 2 === 0 ? "Prepaid" : "Pay at hotel",
+      rate: 135000 + (i % 3) * 40000,
+    });
+  });
+  return list;
+}
+
+function defaultState() {
+  const rooms = seedRooms;
+  return {
+    branding: {
+      hotelName: "RedDoorz @ Hotel Gajah Mada Palu",
+      legalName: "Gajahmada Hotel Palu",
+      address: "Jalan Gajah Mada, Ujuna, Kecamatan Palu Barat",
+      logoText: "GM",
+      primary: "#FF6B00",
+      primaryDark: "#E65100",
+      secondary: "#2E7D32",
+      secondaryLight: "#4CAF50",
+      cream: "#FDFBF7",
+      beige: "#F5F0EB",
+      charcoal: "#212121",
+    },
+    roomTypes: seedRoomTypes,
+    roomStatuses: seedRoomStatuses,
+    rooms,
+    departments: seedDepartments,
+    roles: seedRoles,
+    employees: seedEmployees,
+    bookings: seedBookings(rooms),
+    auditLog: [],
+    shiftReports: {},
+    maintenanceRequests: [],
+    inventory: [
+      { id: uid("inv"), name:"Air Mineral 600ml", sku:"AM600", category:"Amenities", unit:"pcs", stock:120, reorderLevel:20, price:3000, cost:1800 },
+      { id: uid("inv"), name:"Sabun Mandi", sku:"SB01", category:"Amenities", unit:"pcs", stock:80, reorderLevel:15, price:2500, cost:1500 },
+      { id: uid("inv"), name:"Handuk", sku:"HD01", category:"Linen", unit:"pcs", stock:45, reorderLevel:10, price:35000, cost:22000 },
+    ],
+    batches: [],
+    stockTakes: [],
+    inventoryLosses: [],
+    invoices: [],
+    salesReturns: [],
+    saleOrders: [],
+    purchases: [],
+    purchaseReturns: [],
+    purchaseOrders: [],
+    estimates: [],
+    otherIncome: [],
+    expenses: [],
+    agents: [],
+    commissions: [],
+    payments: [],
+    deliveryNotes: [],
+    creditNotes: [],
+  };
+}
+
+/* ---------------------------- persistence hook --------------------------- */
+
+function usePersistentState() {
+  const [state, setState] = useState(null);
+  const [status, setStatus] = useState("loading"); // loading | online | offline | syncing
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await window.storage.get(STORAGE_KEY, false);
+        if (!cancelled) {
+          setState(res ? JSON.parse(res.value) : defaultState());
+          setStatus("online");
+        }
+      } catch {
+        if (!cancelled) {
+          setState(defaultState());
+          setStatus("online");
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const persist = useCallback(async (next) => {
+    setState(next);
+    setStatus("syncing");
+    try {
+      await window.storage.set(STORAGE_KEY, JSON.stringify(next), false);
+      setStatus("online");
+    } catch {
+      setStatus("offline");
+    }
+  }, []);
+
+  return [state, persist, status, setState];
+}
+
+// Ensures the Master account always has the current official credentials,
+// even for state that was saved to storage before those credentials existed.
+function migrateMasterCredentials(state) {
+  const employees = state.employees.map((e) =>
+    e.role === "Master"
+      ? { ...e, username: MASTER_USERNAME, password: e.password || MASTER_PASSWORD }
+      : e
+  );
+  const hasMaster = employees.some((e) => e.role === "Master");
+  if (!hasMaster) {
+    employees.unshift({
+      id: uid("emp"), name: "Master Account", role: "Master",
+      dept: state.departments[0]?.id, username: MASTER_USERNAME,
+      password: MASTER_PASSWORD, status: "Active",
+    });
+  }
+  const roles = state.roles && state.roles.length ? state.roles : seedRoles;
+  const roomStatuses = state.roomStatuses && state.roomStatuses.length ? state.roomStatuses : seedRoomStatuses;
+  return { ...state, employees, roles, roomStatuses };
+}
+
+function logAction(state, actor, action, detail) {
+  const entry = { id: uid("log"), actor, action, detail, time: new Date().toISOString() };
+  return { ...state, auditLog: [entry, ...state.auditLog].slice(0, 200) };
+}
+
+/* -------------------------------- UI atoms -------------------------------- */
+
+function StatusPill({ code, statuses }) {
+  const fallback = { VC:{bg:"#E8F5E9",fg:"#2E7D32"}, VD:{bg:"#FFF3E0",fg:"#E65100"}, OCC:{bg:"#FFEBEE",fg:"#C62828"}, OOO:{bg:"#ECEFF1",fg:"#455A64"} };
+  const found = (statuses || []).find(s => s.code === code);
+  const s = found || fallback[code] || { bg: "#ECEFF1", fg: "#455A64" };
+  return (
+    <span
+      className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide"
+      style={{ background: s.bg, color: s.fg }}
+      title={found?.label}
+    >
+      {code}
+    </span>
+  );
+}
+
+function Card({ children, className = "" }) {
+  return (
+    <div
+      className={"rounded-2xl border shadow-sm " + className}
+      style={{ background: "var(--cream)", borderColor: "var(--beige)" }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function Button({ children, variant = "primary", className = "", ...props }) {
+  const base = "px-4 py-2 rounded-xl text-sm font-semibold transition inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed";
+  const styles = {
+    primary: { background: "var(--primary)", color: "#fff" },
+    secondary: { background: "var(--secondary)", color: "#fff" },
+    ghost: { background: "transparent", color: "var(--charcoal)", border: "1px solid var(--beige)" },
+    danger: { background: "#C62828", color: "#fff" },
+  };
+  return (
+    <button className={base + " " + className} style={styles[variant]} {...props}>
+      {children}
+    </button>
+  );
+}
+
+function Field({ label, children }) {
+  return (
+    <label className="flex flex-col gap-1 text-sm">
+      <span className="text-[12px] font-semibold uppercase tracking-wide" style={{ color: "#8a8378" }}>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+const inputClass = "px-3 py-2 rounded-lg border text-sm outline-none focus:ring-2";
+function TextInput(props) {
+  return (
+    <input
+      {...props}
+      className={inputClass + " " + (props.className || "")}
+      style={{ borderColor: "var(--beige)", background: "#fff", ...(props.style||{}) }}
+    />
+  );
+}
+function Select({ children, ...props }) {
+  return (
+    <select {...props} className={inputClass} style={{ borderColor: "var(--beige)", background: "#fff" }}>
+      {children}
+    </select>
+  );
+}
+
+function Modal({ title, onClose, children, wide }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 print:static print:p-0 print:bg-white" style={{ background: "rgba(33,33,33,0.45)" }}>
+      <div className={"w-full rounded-2xl overflow-hidden shadow-2xl bg-white print:shadow-none print:max-w-full print:rounded-none " + (wide ? "max-w-3xl" : "max-w-md")} style={{ maxHeight: "90vh", display: "flex", flexDirection: "column" }}>
+        <div className="flex items-center justify-between px-5 py-4 border-b print:hidden" style={{ borderColor: "var(--beige)" }}>
+          <h3 className="font-bold text-lg" style={{ color: "var(--charcoal)" }}>{title}</h3>
+          <button onClick={onClose} className="p-1 rounded-lg hover:bg-black/5"><X size={18} /></button>
+        </div>
+        <div className="p-5 overflow-y-auto print:overflow-visible" style={{ maxHeight: "inherit" }}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Login -------------------------------- */
+
+function LoginScreen({ employees, branding, onLogin }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = (e) => {
+    e.preventDefault();
+    const u = username.trim();
+    const p = password.trim();
+    if (!u || !p) { setError("Isi username dan password."); return; }
+    const emp = employees.find((x) => x.username.trim().toLowerCase() === u.toLowerCase());
+    if (!emp || p !== (emp.password || "").trim()) { setError("Username atau password salah."); return; }
+    if (emp.status !== "Active") { setError("Akun ini nonaktif. Hubungi Master Account."); return; }
+    onLogin(emp);
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center" style={{ background: `linear-gradient(160deg, ${branding.beige}, ${branding.cream})` }}>
+      <div className="w-full max-w-sm">
+        <div className="flex flex-col items-center mb-6">
+          <div className="w-16 h-16 rounded-2xl flex items-center justify-center text-white font-black text-2xl shadow-lg" style={{ background: `linear-gradient(135deg, ${branding.primary}, ${branding.primaryDark})` }}>
+            {branding.logoText}
+          </div>
+          <h1 className="mt-4 text-xl font-extrabold text-center" style={{ color: branding.charcoal }}>{branding.legalName}</h1>
+          <p className="text-sm text-center mt-1" style={{ color: "#8a8378" }}>Property Management System</p>
+        </div>
+        <form onSubmit={submit} className="bg-white rounded-2xl shadow-xl p-6 flex flex-col gap-4" style={{ border: `1px solid ${branding.beige}` }}>
+          <Field label="Username">
+            <TextInput value={username} onChange={(e) => setUsername(e.target.value)} placeholder="e.g. master" autoFocus />
+          </Field>
+          <Field label="Password">
+            <TextInput type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
+          </Field>
+          {error && <div className="text-sm flex items-center gap-1" style={{ color: "#C62828" }}><AlertTriangle size={14} />{error}</div>}
+          <Button type="submit" className="w-full justify-center">Sign in</Button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Sidebar -------------------------------- */
+
+const NAV = [
+  { key: "dashboard", label: "Dashboard", icon: LayoutGrid },
+  { key: "roomchart", label: "Room Chart", icon: CalendarDays },
+  { key: "bookings", label: "Booking List", icon: ClipboardList },
+  { key: "checkin", label: "Check-In", icon: DoorOpen },
+  { key: "guestlist", label: "Guest List", icon: Users },
+  { key: "roomsummary", label: "Room Summary", icon: ListChecks },
+  { key: "folio", label: "Folio", icon: Receipt },
+  { key: "housekeeping", label: "Housekeeping", icon: Sparkles },
+  { key: "maintenance", label: "Maintenance", icon: Wrench },
+  { key: "finance", label: "Finance", icon: TrendingUp },
+  { key: "invoice", label: "Invoice & Inventory", icon: Tags },
+  { key: "master", label: "Master Settings", icon: Settings, masterOnly: true },
+];
+
+function Sidebar({ active, setActive, user, branding, onLogout, allowed, open, onClose }) {
+  return (
+    <>
+      {open && (
+        <div className="fixed inset-0 bg-black/40 z-30 md:hidden" onClick={onClose} />
+      )}
+      <div
+        className={
+          "fixed md:sticky top-0 left-0 h-screen z-40 w-64 md:w-60 shrink-0 flex flex-col transition-transform duration-200 " +
+          (open ? "translate-x-0" : "-translate-x-full") + " md:translate-x-0"
+        }
+        style={{ background: branding.charcoal }}
+      >
+        <div className="flex items-center gap-3 px-5 py-5">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center text-white font-black shrink-0" style={{ background: `linear-gradient(135deg, ${branding.primary}, ${branding.primaryDark})` }}>
+            {branding.logoText}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-white font-bold text-sm leading-tight truncate">{branding.legalName}</div>
+            <div className="text-[11px]" style={{ color: branding.secondaryLight }}>PMS</div>
+          </div>
+          <button onClick={onClose} className="md:hidden p-1 rounded-lg text-white/70 hover:bg-white/10"><X size={18}/></button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-3 py-2 flex flex-col gap-1">
+          {NAV.filter(n => !n.masterOnly || allowed === "all").filter(n => allowed === "all" || allowed.includes(n.key)).map((n) => {
+            const Icon = n.icon;
+            const isActive = active === n.key;
+            return (
+              <button
+                key={n.key}
+                onClick={() => { setActive(n.key); onClose && onClose(); }}
+                className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition text-left"
+                style={{
+                  background: isActive ? branding.primary : "transparent",
+                  color: isActive ? "#fff" : "#c9c4bb",
+                }}
+              >
+                <Icon size={17} />
+                {n.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="px-3 py-4 border-t" style={{ borderColor: "#3a3a3a" }}>
+          <div className="flex items-center gap-2 px-2 mb-3">
+            <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0" style={{ background: branding.secondary }}>
+              {user.name.split(" ").map(s=>s[0]).join("").slice(0,2)}
+            </div>
+            <div className="min-w-0">
+              <div className="text-white text-xs font-semibold truncate">{user.name}</div>
+              <div className="text-[11px] truncate" style={{ color: "#9b9689" }}>{user.role}</div>
+            </div>
+          </div>
+          <button onClick={onLogout} className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium" style={{ color: "#c9c4bb" }}>
+            <LogOut size={16} /> Sign out
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* -------------------------------- Dashboard -------------------------------- */
+
+function MetricCard({ icon: Icon, label, children, accent }) {
+  return (
+    <Card className="p-5 flex-1 min-w-[220px]">
+      <div className="flex items-center gap-2 mb-3">
+        <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: accent + "22" }}>
+          <Icon size={16} style={{ color: accent }} />
+        </div>
+        <span className="text-[13px] font-semibold" style={{ color: "#8a8378" }}>{label}</span>
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+function Dashboard({ state, branding }) {
+  const [date, setDate] = useState(todayISO());
+  const rooms = state.rooms;
+  const total = rooms.length;
+  const occupied = rooms.filter(r => r.status === "OCC").length;
+  const vacant = total - occupied;
+  const bookingsToday = state.bookings.filter(b => date >= b.checkIn && date < b.checkOut);
+  const noShow = state.bookings.filter(b => b.status === "No-show").length;
+  const checkedIn = state.bookings.filter(b => b.status === "Checked-in");
+  const pending = state.bookings.filter(b => b.status === "Confirmed" || b.status === "Pending");
+  const gross = state.bookings.reduce((s,b)=> s + b.rate, 0);
+  const netRevenue = checkedIn.reduce((s,b)=> s + b.rate, 0);
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>{branding.hotelName}</h1>
+        <p className="text-sm" style={{ color: "#8a8378" }}>{branding.address}</p>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <CalendarDays size={16} style={{ color: branding.primary }} />
+        <TextInput type="date" value={date} onChange={(e)=>setDate(e.target.value)} />
+        <span className="text-sm" style={{ color: "#8a8378" }}>Metrics update instantly for the selected date.</span>
+      </div>
+
+      <div className="flex flex-wrap gap-4">
+        <MetricCard icon={Star} label="Property Rating" accent={branding.primary}>
+          <p className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>No data present</p>
+          <p className="text-xs mt-1" style={{ color: "#a39c8f" }}>Awaiting OTA review sync</p>
+        </MetricCard>
+
+        <MetricCard icon={BedDouble} label="Occupancy Status" accent={branding.secondary}>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div>
+              <p className="text-xl font-extrabold" style={{ color: branding.charcoal }}>{total}</p>
+              <p className="text-[11px]" style={{ color: "#a39c8f" }}>Total Rooms</p>
+            </div>
+            <div>
+              <p className="text-xl font-extrabold" style={{ color: branding.secondary }}>{vacant}</p>
+              <p className="text-[11px]" style={{ color: "#a39c8f" }}>Vacant</p>
+            </div>
+            <div>
+              <p className="text-xl font-extrabold" style={{ color: branding.primary }}>{occupied}</p>
+              <p className="text-[11px]" style={{ color: "#a39c8f" }}>Occupied</p>
+            </div>
+          </div>
+        </MetricCard>
+
+        <MetricCard icon={UserX} label="No Show" accent="#C62828">
+          <p className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>{noShow}</p>
+          <p className="text-xs mt-1" style={{ color: "#a39c8f" }}>For selected date range</p>
+        </MetricCard>
+
+        <MetricCard icon={TrendingUp} label="Total Revenue" accent={branding.primaryDark}>
+          <div className="flex flex-col gap-1 text-sm">
+            <div className="flex justify-between"><span style={{color:"#a39c8f"}}>Gross Revenue</span><span className="font-bold">{fmtIDR(gross)}</span></div>
+            <div className="flex justify-between"><span style={{color:"#a39c8f"}}>Pending check-in</span><span className="font-semibold">{fmtIDR(pending.reduce((s,b)=>s+b.rate,0))}</span></div>
+            <div className="flex justify-between"><span style={{color:"#a39c8f"}}>Checked-in</span><span className="font-semibold">{fmtIDR(checkedIn.reduce((s,b)=>s+b.rate,0))}</span></div>
+            <div className="flex justify-between pt-1 border-t" style={{borderColor:"var(--beige)"}}><span className="font-bold" style={{color:branding.charcoal}}>Net Revenue</span><span className="font-extrabold" style={{color:branding.secondary}}>{fmtIDR(netRevenue)}</span></div>
+          </div>
+        </MetricCard>
+      </div>
+
+      <Card className="p-5">
+        <h3 className="font-bold mb-3" style={{ color: branding.charcoal }}>Today's activity ({bookingsToday.length})</h3>
+        <div className="flex flex-col divide-y" style={{ borderColor: "var(--beige)" }}>
+          {bookingsToday.length === 0 && <p className="text-sm py-3" style={{ color: "#a39c8f" }}>No arrivals or in-house guests for this date.</p>}
+          {bookingsToday.map(b => {
+            const room = state.rooms.find(r=>r.id===b.roomId);
+            return (
+              <div key={b.id} className="flex items-center justify-between py-3 text-sm">
+                <div>
+                  <span className="font-semibold" style={{color:branding.charcoal}}>{b.guestName}</span>
+                  <span className="ml-2" style={{color:"#a39c8f"}}>Room {room?.number} · {b.bid}</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: b.status==="Checked-in" ? "#E8F5E9" : "#FFF3E0", color: b.status==="Checked-in" ? branding.secondary : branding.primaryDark }}>
+                  {b.status}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/* -------------------------------- Room Chart -------------------------------- */
+
+function RoomChart({ state, branding, onSelectBooking, onOpenCheckin }) {
+  const [start, setStart] = useState(addDays(todayISO(), -1));
+  const [search, setSearch] = useState("");
+  const [showUnassigned, setShowUnassigned] = useState(false);
+  const days = dateRange(start, 7);
+  const roomTypeMap = Object.fromEntries(state.roomTypes.map(t => [t.id, t]));
+
+  const grouped = useMemo(() => {
+    const g = {};
+    state.rooms.forEach(r => {
+      const t = roomTypeMap[r.typeId];
+      const key = t ? t.name : "Unassigned";
+      g[key] = g[key] || [];
+      g[key].push(r);
+    });
+    return g;
+  }, [state.rooms]);
+
+  const filteredBookings = state.bookings.filter(b =>
+    !search || b.guestName.toLowerCase().includes(search.toLowerCase()) || b.bid.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const unassignedCount = state.bookings.filter(b => !b.roomId).length;
+
+  const bookingsForRoomDay = (roomId, day) =>
+    filteredBookings.filter(b => b.roomId === roomId && day >= b.checkIn && day < b.checkOut);
+
+  const closeOutByDay = (day) => state.rooms.filter(r => r.status === "OOO").length;
+  const occByDay = (day) => {
+    const occ = state.bookings.filter(b => b.roomId && day >= b.checkIn && day < b.checkOut).length;
+    return `${occ}/${state.rooms.length}`;
+  };
+
+  const statusColor = (b) => {
+    if (b.status === "Checked-in") return branding.secondary;
+    if (b.status === "Checked-out") return "#9E9E9E";
+    if (b.status === "Confirmed") return "#F9A825";
+    return branding.primary;
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Room Chart</h1>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button variant="ghost" onClick={() => setStart(addDays(start, -7))}><ChevronLeft size={16} /></Button>
+          <div className="px-3 py-2 rounded-lg text-sm font-semibold" style={{ background: "var(--beige)" }}>
+            {fmtDate(days[0])} - {fmtDate(days[6])}
+          </div>
+          <Button variant="ghost" onClick={() => setStart(addDays(start, 7))}><ChevronRight size={16} /></Button>
+          <Button variant="ghost" className="relative" onClick={()=>setShowUnassigned(true)}>
+            Unassigned Booking
+            {unassignedCount > 0 && <span className="absolute -top-2 -right-2 w-5 h-5 rounded-full text-[10px] flex items-center justify-center text-white font-bold" style={{ background: "#C62828" }}>{unassignedCount}</span>}
+          </Button>
+          <div className="relative">
+            <Search size={14} className="absolute left-2.5 top-2.5" style={{ color: "#a39c8f" }} />
+            <TextInput placeholder="Booking ID or guest" value={search} onChange={(e)=>setSearch(e.target.value)} className="pl-8" />
+          </div>
+        </div>
+      </div>
+
+      <Card className="p-0 overflow-hidden">
+        <div className="overflow-x-auto">
+          <div style={{ minWidth: 900 }}>
+            {/* header row */}
+            <div className="grid" style={{ gridTemplateColumns: `200px repeat(${days.length}, 1fr)` }}>
+              <div className="px-3 py-2 text-xs font-bold uppercase" style={{ color: "#a39c8f", background: "var(--beige)" }}>Room</div>
+              {days.map(d => (
+                <div key={d} className="px-2 py-2 text-center text-xs font-bold border-l" style={{ borderColor: "var(--beige)", background: "var(--beige)", color: branding.charcoal }}>
+                  {fmtDate(d)}
+                </div>
+              ))}
+            </div>
+            {/* summary row */}
+            <div className="grid border-t" style={{ gridTemplateColumns: `200px repeat(${days.length}, 1fr)`, borderColor: "var(--beige)" }}>
+              <div className="px-3 py-1.5 text-[11px] font-semibold" style={{ color: "#a39c8f" }}>Close-out / Occupancy</div>
+              {days.map(d => (
+                <div key={d} className="px-2 py-1.5 text-center text-[11px] border-l" style={{ borderColor: "var(--beige)", color: "#8a8378" }}>
+                  <span style={{color:"#C62828"}}>{closeOutByDay(d)} closed</span> · {occByDay(d)}
+                </div>
+              ))}
+            </div>
+
+            {Object.entries(grouped).map(([typeName, roomsInGroup]) => (
+              <div key={typeName}>
+                <div className="px-3 py-1.5 text-xs font-bold" style={{ background: "#FBF7F1", color: branding.primaryDark }}>
+                  {typeName} · {roomsInGroup.length} rooms
+                </div>
+                {roomsInGroup.map(r => (
+                  <div key={r.id} className="grid border-t items-stretch" style={{ gridTemplateColumns: `200px repeat(${days.length}, 1fr)`, borderColor: "var(--beige)" }}>
+                    <div className="px-3 py-2.5 flex items-center gap-2">
+                      <span className="font-bold text-sm" style={{ color: branding.charcoal }}>{r.number}</span>
+                      <StatusPill code={r.status} statuses={state.roomStatuses} />
+                    </div>
+                    {days.map(d => {
+                      const bk = bookingsForRoomDay(r.id, d);
+                      return (
+                        <div key={d} className="border-l relative px-1 py-1.5 min-h-[46px]" style={{ borderColor: "var(--beige)" }}>
+                          {bk.map(b => (
+                            <button
+                              key={b.id}
+                              onClick={() => onSelectBooking(b)}
+                              className="w-full text-left rounded-md px-1.5 py-1 text-[10px] leading-tight text-white truncate"
+                              style={{ background: statusColor(b) }}
+                              title={`${b.guestName} · ${b.bid}`}
+                            >
+                              <div className="font-bold truncate">{b.guestName}</div>
+                              <div className="opacity-90 truncate">{b.bid} · {b.status}, {b.paymentStatus}</div>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      </Card>
+
+      <div className="flex gap-4 text-xs" style={{ color: "#8a8378" }}>
+        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{background:branding.secondary}}/> Checked-in</span>
+        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{background:"#9E9E9E"}}/> Checked-out</span>
+        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{background:"#F9A825"}}/> Confirmed / Reserved</span>
+        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{background:branding.primary}}/> Pending</span>
+      </div>
+
+      {showUnassigned && (
+        <Modal title="Unassigned Bookings" onClose={()=>setShowUnassigned(false)}>
+          <div className="flex flex-col gap-2">
+            {state.bookings.filter(b=>!b.roomId).map(b => (
+              <div key={b.id} className="flex items-center justify-between p-3 rounded-xl border" style={{borderColor:"var(--beige)"}}>
+                <div>
+                  <p className="font-semibold text-sm" style={{color:branding.charcoal}}>{b.guestName}</p>
+                  <p className="text-xs" style={{color:"#a39c8f"}}>{b.bid} · {fmtDate(b.checkIn)} – {fmtDate(b.checkOut)} · {b.source}</p>
+                </div>
+                <Button variant="secondary" className="!text-xs !px-3 !py-1.5" onClick={()=>{ setShowUnassigned(false); onOpenCheckin && onOpenCheckin(b); }}>Assign & Check-in</Button>
+              </div>
+            ))}
+            {state.bookings.filter(b=>!b.roomId).length===0 && <p className="text-sm py-4 text-center" style={{color:"#a39c8f"}}>Semua booking sudah punya kamar.</p>}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------- Booking List -------------------------------- */
+
+function BookingList({ state, branding, onOpenCheckin, isMaster, onDelete }) {
+  const [q, setQ] = useState("");
+  const rows = state.bookings.filter(b => !q || b.guestName.toLowerCase().includes(q.toLowerCase()) || b.bid.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Booking List</h1>
+        <div className="relative">
+          <Search size={14} className="absolute left-2.5 top-2.5" style={{ color: "#a39c8f" }} />
+          <TextInput placeholder="Search booking ID / guest" value={q} onChange={(e)=>setQ(e.target.value)} className="pl-8 w-64" />
+        </div>
+      </div>
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr style={{ background: "var(--beige)" }}>
+              {["Booking ID","Guest","Room","Check-in","Check-out","Source","Payment","Status","Action"].map(h=>(
+                <th key={h} className="text-left px-4 py-3 text-[11px] font-bold uppercase" style={{color:"#8a8378"}}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((b,i) => {
+              const room = state.rooms.find(r=>r.id===b.roomId);
+              return (
+                <tr key={b.id} className="border-t" style={{ borderColor: "var(--beige)", background: i%2? "#FBF9F5":"#fff" }}>
+                  <td className="px-4 py-3 font-semibold" style={{color:branding.charcoal}}>{b.bid}</td>
+                  <td className="px-4 py-3">{b.guestName}</td>
+                  <td className="px-4 py-3">{room?.number || "—"}</td>
+                  <td className="px-4 py-3">{fmtDate(b.checkIn)}</td>
+                  <td className="px-4 py-3">{fmtDate(b.checkOut)}</td>
+                  <td className="px-4 py-3">{b.source}</td>
+                  <td className="px-4 py-3">{b.paymentStatus}</td>
+                  <td className="px-4 py-3">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: "var(--beige)", color: branding.primaryDark }}>{b.status}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1">
+                      {b.status !== "Checked-in" && b.status !== "Checked-out" && (
+                        <Button variant="secondary" className="!px-3 !py-1.5 text-xs" onClick={()=>onOpenCheckin(b)}>Check-in</Button>
+                      )}
+                      {isMaster && (
+                        <button
+                          onClick={()=>{ if (window.confirm(`Hapus data tamu "${b.guestName}" (${b.bid})? Tindakan ini tidak bisa dibatalkan.`)) onDelete(b); }}
+                          className="p-1.5 rounded hover:bg-black/5" title="Hapus data tamu (Master only)"
+                        >
+                          <Trash2 size={14} style={{color:"#C62828"}} />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+/* -------------------------------- Guest List (RedPartners-style) -------------------------------- */
+
+function toCSV(rows, headers) {
+  const esc = (v) => `"${String(v ?? "").replace(/"/g,'""')}"`;
+  const lines = [headers.map(esc).join(",")];
+  rows.forEach(r => lines.push(r.map(esc).join(",")));
+  return lines.join("\n");
+}
+
+function downloadCSV(filename, csv) {
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function GuestList({ state, branding, isMaster, onDelete }) {
+  const [start, setStart] = useState(addDays(todayISO(), -3));
+  const [end, setEnd] = useState(addDays(todayISO(), 3));
+  const [filterBy, setFilterBy] = useState("All");
+  const [searchField, setSearchField] = useState("Booking ID");
+  const [q, setQ] = useState("");
+  const [perPage, setPerPage] = useState(10);
+
+  const rows = useMemo(() => {
+    return state.bookings.filter(b => {
+      if (b.checkIn < start || b.checkIn > end) return false;
+      if (filterBy !== "All" && b.status !== filterBy) return false;
+      if (q) {
+        const val = searchField === "Booking ID" ? b.bid : b.guestName;
+        if (!val.toLowerCase().includes(q.toLowerCase())) return false;
+      }
+      return true;
+    });
+  }, [state.bookings, start, end, filterBy, searchField, q]);
+
+  const shown = rows.slice(0, perPage);
+
+  const exportBookings = () => {
+    const headers = ["Booking ID","Guest Name","Guest Type","Check In Date","Check out date","Rooms","Night","Room Type","Status","Payment"];
+    const data = rows.map(b => {
+      const type = state.roomTypes.find(t=>t.id===state.rooms.find(r=>r.id===b.roomId)?.typeId);
+      const nights = Math.max(1, Math.round((new Date(b.checkOut)-new Date(b.checkIn))/86400000));
+      return [b.bid, b.guestName, isReddoorzSource(b.source)?"RedDoorz":"Walk-in", b.checkIn, b.checkOut, 1, nights, type?.name || "—", b.status, b.paymentStatus];
+    });
+    downloadCSV(`bookings-${start}-to-${end}.csv`, toCSV(data, headers));
+  };
+  const exportInHouse = () => {
+    const headers = ["Booking ID","Guest Name","Room","Check In","Check Out"];
+    const data = state.bookings.filter(b=>b.status==="Checked-in").map(b=>{
+      const room = state.rooms.find(r=>r.id===b.roomId);
+      return [b.bid, b.guestName, room?.number || "—", b.checkIn, b.checkOut];
+    });
+    downloadCSV(`in-house-guests-${todayISO()}.csv`, toCSV(data, headers));
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Guest List</h1>
+        <div className="flex gap-2 flex-wrap">
+          <Button variant="ghost" onClick={exportInHouse}>Export In-house Guest Details</Button>
+          <Button variant="ghost" onClick={exportBookings}>Export Bookings</Button>
+        </div>
+      </div>
+
+      <Card className="p-4 flex flex-wrap items-end gap-4">
+        <Field label="Select Check-in Dates">
+          <div className="flex items-center gap-2">
+            <TextInput type="date" value={start} onChange={e=>setStart(e.target.value)} />
+            <span style={{color:"#a39c8f"}}>-</span>
+            <TextInput type="date" value={end} onChange={e=>setEnd(e.target.value)} />
+          </div>
+        </Field>
+        <Field label="Filter by">
+          <Select value={filterBy} onChange={e=>setFilterBy(e.target.value)}>
+            {["All","Confirmed","Pending","Checked-in","Checked-out","No-show"].map(s=><option key={s} value={s==="All"?"All":s}>{s==="All"?"Show All":s}</option>)}
+          </Select>
+        </Field>
+        <Field label="Search by">
+          <div className="flex items-center gap-2">
+            <Select value={searchField} onChange={e=>setSearchField(e.target.value)}>
+              <option>Booking ID</option>
+              <option>Guest Name</option>
+            </Select>
+            <TextInput placeholder="Search…" value={q} onChange={e=>setQ(e.target.value)} />
+          </div>
+        </Field>
+        <Field label="Show entries">
+          <Select value={perPage} onChange={e=>setPerPage(Number(e.target.value))}>
+            {[10,25,50,100].map(n=><option key={n} value={n}>{n}</option>)}
+          </Select>
+        </Field>
+      </Card>
+
+      <Card className="p-0 overflow-x-auto">
+        <table className="w-full text-sm" style={{minWidth:1000}}>
+          <thead>
+            <tr style={{ background: "var(--beige)" }}>
+              {["Booking ID","Guest Name","Guest Type","Check In Date","Check out date","Rooms","Night","Room Type","Status",""].map(h=>(
+                <th key={h} className="text-left px-4 py-3 text-[11px] font-bold uppercase" style={{color:"#8a8378"}}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((b,i) => {
+              const room = state.rooms.find(r=>r.id===b.roomId);
+              const type = state.roomTypes.find(t=>t.id===room?.typeId);
+              const nights = Math.max(1, Math.round((new Date(b.checkOut)-new Date(b.checkIn))/86400000));
+              return (
+                <tr key={b.id} className="border-t" style={{ borderColor: "var(--beige)", background: i%2? "#FBF9F5":"#fff" }}>
+                  <td className="px-4 py-3 font-semibold" style={{color:branding.charcoal}}>{b.bid}</td>
+                  <td className="px-4 py-3">{b.guestName}</td>
+                  <td className="px-4 py-3">{isReddoorzSource(b.source) ? "RedDoorz" : "Walk-in"}</td>
+                  <td className="px-4 py-3">{b.checkIn}</td>
+                  <td className="px-4 py-3">{b.checkOut}</td>
+                  <td className="px-4 py-3">1</td>
+                  <td className="px-4 py-3">{nights}</td>
+                  <td className="px-4 py-3">{type?.name || "—"}</td>
+                  <td className="px-4 py-3">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: "var(--beige)", color: branding.primaryDark }}>{b.status}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    {isMaster && (
+                      <button
+                        onClick={()=>{ if (window.confirm(`Hapus data tamu "${b.guestName}" (${b.bid})? Tindakan ini tidak bisa dibatalkan.`)) onDelete(b); }}
+                        className="p-1.5 rounded hover:bg-black/5" title="Hapus data tamu (Master only)"
+                      >
+                        <Trash2 size={14} style={{color:"#C62828"}} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {shown.length === 0 && (
+              <tr><td colSpan={10} className="px-4 py-10 text-center" style={{color:"#a39c8f"}}>Tidak ada booking pada rentang tanggal ini.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </Card>
+      <p className="text-xs" style={{color:"#a39c8f"}}>Menampilkan {shown.length} dari {rows.length} booking (check-in {fmtDate(start)} – {fmtDate(end)}).</p>
+    </div>
+  );
+}
+
+/* -------------------------------- Invoice & Inventory (full ERP-style module) -------------------------------- */
+
+const INV_SECTIONS = [
+  { key: "inv-add", group: "Inventory", label: "Add Inventory Manually" },
+  { key: "inv-status", group: "Inventory", label: "Check Inventory Status" },
+  { key: "inv-stocktake", group: "Inventory", label: "Physical Stock-Take" },
+  { key: "inv-loss", group: "Inventory", label: "Add Inventory Loss" },
+  { key: "inv-alerts", group: "Inventory", label: "Low Inventory Alerts" },
+  { key: "inv-valuation", group: "Inventory", label: "Inventory Valuation" },
+  { key: "batch-status", group: "Batch Tracking", label: "Product Batch Status" },
+  { key: "batch-rename", group: "Batch Tracking", label: "Rename Batches" },
+  { key: "reports", group: "Reports", label: "All Reports" },
+  { key: "inv-new", group: "Invoices", label: "Add New Invoice" },
+  { key: "inv-quick", group: "Invoices", label: "Quick Invoice" },
+  { key: "inv-recurring", group: "Invoices", label: "Recurring Invoice" },
+  { key: "inv-list", group: "Invoices", label: "Invoice List" },
+  { key: "inv-elist", group: "Invoices", label: "e-Invoice List" },
+  { key: "inv-return", group: "Invoices", label: "Add Sales Return" },
+  { key: "so-add", group: "Sale Order", label: "Add Sale Order" },
+  { key: "so-list", group: "Sale Order", label: "Sale Order List" },
+  { key: "so-online", group: "Sale Order", label: "Online Store Sale Orders" },
+  { key: "pu-add", group: "Purchase", label: "Add Purchase Record" },
+  { key: "pu-list", group: "Purchase", label: "Purchase Record List" },
+  { key: "pu-return", group: "Purchase", label: "Add Purchase Return" },
+  { key: "po-add", group: "Purchase Order", label: "Add Purchase Order" },
+  { key: "po-list", group: "Purchase Order", label: "Purchase Order List" },
+  { key: "est-add", group: "Estimate", label: "Add New Estimate" },
+  { key: "est-quick", group: "Estimate", label: "Quick Estimate" },
+  { key: "est-list", group: "Estimate", label: "Estimate List" },
+  { key: "oi-list", group: "Other Income", label: "Other Income List" },
+  { key: "exp-list", group: "Expenses", label: "Expense List" },
+  { key: "exp-add", group: "Expenses", label: "Add New Expense" },
+  { key: "com-agents", group: "Commission", label: "Agent List" },
+  { key: "com-addagent", group: "Commission", label: "Add New Agent" },
+  { key: "com-list", group: "Commission", label: "Commission List" },
+  { key: "pay-list", group: "Payment", label: "Payment List" },
+  { key: "pay-add", group: "Payment", label: "Add New Payment" },
+  { key: "pay-cashbank", group: "Payment", label: "New Cash/Bank Transfer" },
+  { key: "pay-manual", group: "Payment", label: "New Manual Transfer" },
+  { key: "dn-add", group: "Delivery Note", label: "Create Delivery Note" },
+  { key: "dn-list", group: "Delivery Note", label: "Delivery Note List" },
+  { key: "cn-add", group: "Credit Note", label: "Create Credit Note" },
+  { key: "cn-list", group: "Credit Note", label: "Credit Note List" },
+];
+
+function GenericManager({ state, updateState, actor, stateKey, title, fields, columns, filterFn, prefillOpen, idPrefix }) {
+  const list = (state[stateKey] || []).filter(filterFn || (()=>true));
+  const [editing, setEditing] = useState(prefillOpen ? blankOf(fields) : null);
+
+  function blankOf(fs) {
+    const obj = { id: uid("tmp") };
+    fs.forEach(f => { obj[f.key] = f.default !== undefined ? (typeof f.default === "function" ? f.default() : f.default) : (f.type === "number" ? 0 : (f.type === "select" ? f.options[0] : "")); });
+    return obj;
+  }
+
+  const save = (item) => {
+    updateState(s => {
+      const arr = s[stateKey] || [];
+      const exists = arr.some(x => x.id === item.id);
+      const next = exists ? arr.map(x => x.id === item.id ? item : x) : [...arr, { ...item, id: uid(idPrefix || stateKey.slice(0,3)) }];
+      return logAction({ ...s, [stateKey]: next }, actor, (exists ? "Edited " : "Created ") + title, String(item[fields[0].key] || ""));
+    });
+    setEditing(null);
+  };
+  const remove = (item) => {
+    updateState(s => logAction({ ...s, [stateKey]: (s[stateKey]||[]).filter(x=>x.id!==item.id) }, actor, "Deleted " + title, String(item[fields[0].key] || "")));
+  };
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-center justify-between mb-3">
+        <p className="font-bold" style={{color:"var(--charcoal)"}}>{title} ({list.length})</p>
+        <Button variant="ghost" onClick={()=>setEditing(blankOf(fields))}><Plus size={14}/> Add</Button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left" style={{color:"#a39c8f"}}>
+              {columns.map(c => <th key={c} className="py-1.5 pr-3 capitalize">{fields.find(f=>f.key===c)?.label || c}</th>)}
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map(item => (
+              <tr key={item.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                {columns.map(c => {
+                  const val = item[c];
+                  const isAmount = /amount|price|rate|total/i.test(c) && typeof val === "number";
+                  return <td key={c} className="py-2 pr-3">{isAmount ? fmtIDR(val) : String(val ?? "—")}</td>;
+                })}
+                <td className="text-right whitespace-nowrap">
+                  <button onClick={()=>setEditing(item)} className="p-1.5 rounded hover:bg-black/5"><Pencil size={14}/></button>
+                  <button onClick={()=>remove(item)} className="p-1.5 rounded hover:bg-black/5"><Trash2 size={14}/></button>
+                </td>
+              </tr>
+            ))}
+            {list.length===0 && <tr><td colSpan={columns.length+1} className="py-8 text-center" style={{color:"#a39c8f"}}>Belum ada data.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {editing && (
+        <Modal title={title} onClose={()=>setEditing(null)}>
+          <div className="flex flex-col gap-3">
+            {fields.map(f => (
+              <Field key={f.key} label={f.label}>
+                {f.type === "select" ? (
+                  <Select value={editing[f.key]} onChange={e=>setEditing({...editing,[f.key]:e.target.value})}>
+                    {f.options.map(o=><option key={o} value={o}>{o}</option>)}
+                  </Select>
+                ) : (
+                  <TextInput type={f.type||"text"} value={editing[f.key]} onChange={e=>setEditing({...editing,[f.key]: f.type==="number" ? Number(e.target.value) : e.target.value})} />
+                )}
+              </Field>
+            ))}
+            <Button onClick={()=>save(editing)}>Save</Button>
+          </div>
+        </Modal>
+      )}
+    </Card>
+  );
+}
+
+function InvoiceInventory({ state, branding, updateState, actor }) {
+  const [section, setSection] = useState("inv-status");
+  const groups = [];
+  INV_SECTIONS.forEach(s => { if (!groups.includes(s.group)) groups.push(s.group); });
+
+  return (
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Invoice & Inventory</h1>
+      <div className="grid grid-cols-1 md:grid-cols-[230px_1fr] gap-5">
+        <Card className="p-3 h-fit md:sticky md:top-3">
+          <div className="max-h-[70vh] overflow-y-auto pr-1">
+            {groups.map(g => (
+              <div key={g} className="mb-3">
+                <p className="text-[11px] font-bold uppercase px-2 py-1" style={{color:"#a39c8f"}}>{g}</p>
+                <div className="flex flex-col gap-0.5">
+                  {INV_SECTIONS.filter(s=>s.group===g).map(s => (
+                    <button key={s.key} onClick={()=>setSection(s.key)}
+                      className="text-left px-2.5 py-1.5 rounded-lg text-sm"
+                      style={{ background: section===s.key ? "var(--beige)" : "transparent", color: section===s.key ? branding.primaryDark : branding.charcoal, fontWeight: section===s.key ? 700 : 500 }}>
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <div>
+          <InvSectionBody section={section} state={state} branding={branding} updateState={updateState} actor={actor} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function InvSectionBody({ section, state, branding, updateState, actor }) {
+  const inventory = state.inventory || [];
+
+  switch (section) {
+    case "inv-add":
+    case "inv-status":
+      return <InventoryStatusPanel state={state} branding={branding} updateState={updateState} actor={actor} />;
+    case "inv-stocktake":
+      return <StockTakePanel state={state} branding={branding} updateState={updateState} actor={actor} />;
+    case "inv-loss":
+      return <InventoryLossPanel state={state} branding={branding} updateState={updateState} actor={actor} />;
+    case "inv-alerts":
+      return <LowStockPanel state={state} branding={branding} />;
+    case "inv-valuation":
+      return <ValuationPanel state={state} branding={branding} />;
+    case "batch-status":
+      return <BatchStatusPanel state={state} branding={branding} />;
+    case "batch-rename":
+      return <BatchRenamePanel state={state} branding={branding} updateState={updateState} actor={actor} />;
+    case "reports":
+      return <ReportsPanel state={state} branding={branding} />;
+    case "inv-new":
+      return <InvoicesPanel state={state} branding={branding} updateState={updateState} actor={actor} mode="new" />;
+    case "inv-quick":
+      return <InvoicesPanel state={state} branding={branding} updateState={updateState} actor={actor} mode="quick" />;
+    case "inv-recurring":
+      return <InvoicesPanel state={state} branding={branding} updateState={updateState} actor={actor} mode="recurring" />;
+    case "inv-list":
+      return <InvoicesPanel state={state} branding={branding} updateState={updateState} actor={actor} mode="list" />;
+    case "inv-elist":
+      return <InvoicesPanel state={state} branding={branding} updateState={updateState} actor={actor} mode="elist" />;
+    case "inv-return":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="salesReturns" title="Sales Return"
+        fields={[
+          {key:"client",label:"Client"},
+          {key:"invoiceRef",label:"Invoice Number"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"reason",label:"Reason"},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+        ]}
+        columns={["client","invoiceRef","date","amount"]} />;
+    case "so-add":
+    case "so-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="saleOrders" title="Sale Order" filterFn={o=>o.channel!=="Online Store"}
+        fields={[
+          {key:"client",label:"Client"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"status",label:"Status",type:"select",options:["Pending","Confirmed","Delivered","Cancelled"]},
+          {key:"channel",label:"Channel",type:"select",options:["Direct","Online Store"]},
+        ]}
+        columns={["client","date","amount","status"]} />;
+    case "so-online":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="saleOrders" title="Online Store Sale Order" filterFn={o=>o.channel==="Online Store"}
+        fields={[
+          {key:"client",label:"Client"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"status",label:"Status",type:"select",options:["Pending","Confirmed","Delivered","Cancelled"]},
+          {key:"channel",label:"Channel",type:"select",options:["Online Store"],default:"Online Store"},
+        ]}
+        columns={["client","date","amount","status"]} />;
+    case "pu-add":
+    case "pu-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="purchases" title="Purchase Record"
+        fields={[
+          {key:"supplier",label:"Supplier"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"status",label:"Status",type:"select",options:["Unpaid","Paid"]},
+        ]}
+        columns={["supplier","date","amount","status"]} />;
+    case "pu-return":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="purchaseReturns" title="Purchase Return"
+        fields={[
+          {key:"supplier",label:"Supplier"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"reason",label:"Reason"},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+        ]}
+        columns={["supplier","date","amount"]} />;
+    case "po-add":
+    case "po-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="purchaseOrders" title="Purchase Order"
+        fields={[
+          {key:"supplier",label:"Supplier"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"status",label:"Status",type:"select",options:["Pending","Received","Cancelled"]},
+        ]}
+        columns={["supplier","date","amount","status"]} />;
+    case "est-add":
+    case "est-quick":
+    case "est-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="estimates" title="Estimate"
+        fields={[
+          {key:"client",label:"Client"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"status",label:"Status",type:"select",options:["Draft","Sent","Accepted","Rejected"]},
+        ]}
+        columns={["client","date","amount","status"]} />;
+    case "oi-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="otherIncome" title="Other Income"
+        fields={[
+          {key:"source",label:"Source"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"notes",label:"Notes"},
+        ]}
+        columns={["source","date","amount"]} />;
+    case "exp-list":
+    case "exp-add":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="expenses" title="Expense"
+        fields={[
+          {key:"category",label:"Category"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"paidVia",label:"Paid Via",type:"select",options:["Cash","Bank","Card"]},
+          {key:"notes",label:"Notes"},
+        ]}
+        columns={["category","date","amount","paidVia"]} />;
+    case "com-agents":
+    case "com-addagent":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="agents" title="Agent"
+        fields={[
+          {key:"name",label:"Name"},
+          {key:"phone",label:"Phone"},
+          {key:"commissionRate",label:"Commission Rate (%)",type:"number"},
+        ]}
+        columns={["name","phone","commissionRate"]} />;
+    case "com-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="commissions" title="Commission"
+        fields={[
+          {key:"agentName",label:"Agent"},
+          {key:"invoiceRef",label:"Invoice/Order Ref"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+          {key:"status",label:"Status",type:"select",options:["Pending","Paid"]},
+        ]}
+        columns={["agentName","invoiceRef","date","amount","status"]} />;
+    case "pay-list":
+    case "pay-add":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="payments" title="Payment"
+        fields={[
+          {key:"type",label:"Type",type:"select",options:["Invoice Payment","Purchase Payment","Expense Payment","Other"]},
+          {key:"party",label:"Party (client/supplier)"},
+          {key:"account",label:"Account",type:"select",options:["Cash","Bank"]},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+        ]}
+        columns={["type","party","account","date","amount"]} />;
+    case "pay-cashbank":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="payments" title="Cash/Bank Transfer" filterFn={p=>p.type==="Cash/Bank Transfer"}
+        fields={[
+          {key:"type",label:"Type",type:"select",options:["Cash/Bank Transfer"],default:"Cash/Bank Transfer"},
+          {key:"party",label:"From → To"},
+          {key:"account",label:"Account",type:"select",options:["Cash","Bank"]},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+        ]}
+        columns={["party","account","date","amount"]} />;
+    case "pay-manual":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="payments" title="Manual Transfer" filterFn={p=>p.type==="Manual Transfer"}
+        fields={[
+          {key:"type",label:"Type",type:"select",options:["Manual Transfer"],default:"Manual Transfer"},
+          {key:"party",label:"Party"},
+          {key:"account",label:"Account",type:"select",options:["Cash","Bank"]},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+        ]}
+        columns={["party","account","date","amount"]} />;
+    case "dn-add":
+    case "dn-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="deliveryNotes" title="Delivery Note"
+        fields={[
+          {key:"client",label:"Client"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"items",label:"Items (description)"},
+          {key:"status",label:"Status",type:"select",options:["Prepared","Delivered"]},
+        ]}
+        columns={["client","date","items","status"]} />;
+    case "cn-add":
+    case "cn-list":
+      return <GenericManager state={state} updateState={updateState} actor={actor} stateKey="creditNotes" title="Credit Note"
+        fields={[
+          {key:"client",label:"Client"},
+          {key:"date",label:"Date",type:"date",default:todayISO},
+          {key:"reason",label:"Reason"},
+          {key:"amount",label:"Amount (Rp)",type:"number"},
+        ]}
+        columns={["client","date","amount"]} />;
+    default:
+      return null;
+  }
+}
+
+/* ---- Inventory sub-panels ---- */
+
+function InventoryStatusPanel({ state, branding, updateState, actor }) {
+  const inventory = state.inventory || [];
+  const [editing, setEditing] = useState(null);
+  const save = (item) => {
+    updateState(s => {
+      const list = s.inventory || [];
+      const exists = list.some(x=>x.id===item.id);
+      const inv = exists ? list.map(x=>x.id===item.id?item:x) : [...list, {...item, id: uid("inv")}];
+      return logAction({...s, inventory: inv}, actor, exists?"Edited inventory item":"Added inventory item", item.name);
+    });
+    setEditing(null);
+  };
+  const remove = (item) => updateState(s => logAction({...s, inventory:(s.inventory||[]).filter(x=>x.id!==item.id)}, actor, "Deleted inventory item", item.name));
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-center justify-between mb-3">
+        <p className="font-bold" style={{color:branding.charcoal}}>Inventory Status ({inventory.length} items)</p>
+        <Button variant="ghost" onClick={()=>setEditing({ id: uid("tmp"), name:"", sku:"", category:"", unit:"pcs", stock:0, reorderLevel:5, price:0, cost:0 })}><Plus size={14}/> Add Inventory</Button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Name</th><th>SKU</th><th>Category</th><th>Stock</th><th>Unit</th><th>Reorder Lvl</th><th>Cost</th><th>Price</th><th></th></tr></thead>
+          <tbody>
+            {inventory.map(it => (
+              <tr key={it.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                <td className="py-2 font-semibold">{it.name}</td>
+                <td>{it.sku}</td>
+                <td>{it.category}</td>
+                <td>
+                  <span className="font-semibold" style={{ color: it.stock <= it.reorderLevel ? "#C62828" : branding.charcoal }}>{it.stock}</span>
+                  {it.stock <= it.reorderLevel && <span className="ml-1 text-[10px] font-bold px-1.5 py-0.5 rounded" style={{background:"#FFEBEE",color:"#C62828"}}>LOW</span>}
+                </td>
+                <td>{it.unit}</td>
+                <td>{it.reorderLevel}</td>
+                <td>{fmtIDR(it.cost||0)}</td>
+                <td>{fmtIDR(it.price)}</td>
+                <td className="text-right whitespace-nowrap">
+                  <button onClick={()=>setEditing(it)} className="p-1.5 rounded hover:bg-black/5"><Pencil size={14}/></button>
+                  <button onClick={()=>remove(it)} className="p-1.5 rounded hover:bg-black/5"><Trash2 size={14}/></button>
+                </td>
+              </tr>
+            ))}
+            {inventory.length===0 && <tr><td colSpan={9} className="py-8 text-center" style={{color:"#a39c8f"}}>Belum ada item inventory.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {editing && (
+        <Modal title={editing.name ? "Edit Item" : "Add Inventory Manually"} onClose={()=>setEditing(null)}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Name"><TextInput value={editing.name} onChange={e=>setEditing({...editing,name:e.target.value})}/></Field>
+            <Field label="SKU"><TextInput value={editing.sku} onChange={e=>setEditing({...editing,sku:e.target.value})}/></Field>
+            <Field label="Category"><TextInput value={editing.category} onChange={e=>setEditing({...editing,category:e.target.value})}/></Field>
+            <Field label="Unit"><TextInput value={editing.unit} onChange={e=>setEditing({...editing,unit:e.target.value})}/></Field>
+            <Field label="Stock"><TextInput type="number" value={editing.stock} onChange={e=>setEditing({...editing,stock:Number(e.target.value)})}/></Field>
+            <Field label="Reorder Level"><TextInput type="number" value={editing.reorderLevel} onChange={e=>setEditing({...editing,reorderLevel:Number(e.target.value)})}/></Field>
+            <Field label="Average Cost (Rp)"><TextInput type="number" value={editing.cost||0} onChange={e=>setEditing({...editing,cost:Number(e.target.value)})}/></Field>
+            <Field label="Selling Price (Rp)"><TextInput type="number" value={editing.price} onChange={e=>setEditing({...editing,price:Number(e.target.value)})}/></Field>
+          </div>
+          <Button className="mt-4" onClick={()=>save(editing)}>Save item</Button>
+        </Modal>
+      )}
+    </Card>
+  );
+}
+
+function StockTakePanel({ state, branding, updateState, actor }) {
+  const inventory = state.inventory || [];
+  const stockTakes = state.stockTakes || [];
+  const [form, setForm] = useState({ productId: inventory[0]?.id || "", countedQty: 0, notes: "" });
+
+  const submit = () => {
+    const item = inventory.find(i=>i.id===form.productId);
+    if (!item) return;
+    const variance = Number(form.countedQty) - item.stock;
+    const record = { id: uid("st"), productId: item.id, productName: item.name, systemQty: item.stock, countedQty: Number(form.countedQty), variance, date: todayISO(), notes: form.notes };
+    updateState(s => {
+      const inv = (s.inventory||[]).map(x => x.id===item.id ? { ...x, stock: Number(form.countedQty) } : x);
+      return logAction({ ...s, inventory: inv, stockTakes: [record, ...(s.stockTakes||[])] }, actor, "Physical stock-take", `${item.name}: sistem ${item.stock} → hitung ${form.countedQty}`);
+    });
+    setForm({ productId: inventory[0]?.id || "", countedQty: 0, notes: "" });
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>Physical Stock-Take</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <Field label="Product">
+            <Select value={form.productId} onChange={e=>setForm({...form,productId:e.target.value})}>
+              {inventory.map(i=><option key={i.id} value={i.id}>{i.name} (sistem: {i.stock})</option>)}
+            </Select>
+          </Field>
+          <Field label="Counted Qty"><TextInput type="number" value={form.countedQty} onChange={e=>setForm({...form,countedQty:e.target.value})}/></Field>
+          <Field label="Notes"><TextInput value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})}/></Field>
+        </div>
+        <Button className="mt-3" onClick={submit}>Submit stock-take</Button>
+      </Card>
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>History</p>
+        <table className="w-full text-sm">
+          <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Product</th><th>Sistem</th><th>Dihitung</th><th>Selisih</th><th>Tanggal</th></tr></thead>
+          <tbody>
+            {stockTakes.map(st => (
+              <tr key={st.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                <td className="py-2 font-semibold">{st.productName}</td>
+                <td>{st.systemQty}</td>
+                <td>{st.countedQty}</td>
+                <td style={{ color: st.variance===0 ? branding.secondary : "#C62828", fontWeight:700 }}>{st.variance>0?"+":""}{st.variance}</td>
+                <td>{fmtDate(st.date)}</td>
+              </tr>
+            ))}
+            {stockTakes.length===0 && <tr><td colSpan={5} className="py-8 text-center" style={{color:"#a39c8f"}}>Belum ada riwayat stock-take.</td></tr>}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+function InventoryLossPanel({ state, branding, updateState, actor }) {
+  const inventory = state.inventory || [];
+  const losses = state.inventoryLosses || [];
+  const [form, setForm] = useState({ productId: inventory[0]?.id || "", qty: 0, reason: "" });
+
+  const submit = () => {
+    const item = inventory.find(i=>i.id===form.productId);
+    if (!item || !form.qty) return;
+    const record = { id: uid("loss"), productId: item.id, productName: item.name, qty: Number(form.qty), reason: form.reason, date: todayISO() };
+    updateState(s => {
+      const inv = (s.inventory||[]).map(x => x.id===item.id ? { ...x, stock: Math.max(0, x.stock - Number(form.qty)) } : x);
+      return logAction({ ...s, inventory: inv, inventoryLosses: [record, ...(s.inventoryLosses||[])] }, actor, "Recorded inventory loss", `${item.name}: -${form.qty} (${form.reason})`);
+    });
+    setForm({ productId: inventory[0]?.id || "", qty: 0, reason: "" });
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>Add Inventory Loss</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <Field label="Product">
+            <Select value={form.productId} onChange={e=>setForm({...form,productId:e.target.value})}>
+              {inventory.map(i=><option key={i.id} value={i.id}>{i.name} (stok: {i.stock})</option>)}
+            </Select>
+          </Field>
+          <Field label="Qty Loss"><TextInput type="number" value={form.qty} onChange={e=>setForm({...form,qty:e.target.value})}/></Field>
+          <Field label="Reason"><TextInput value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})} placeholder="rusak, hilang, kadaluarsa"/></Field>
+        </div>
+        <Button className="mt-3" variant="danger" onClick={submit}>Record loss</Button>
+      </Card>
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>Loss History</p>
+        <table className="w-full text-sm">
+          <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Product</th><th>Qty</th><th>Reason</th><th>Tanggal</th></tr></thead>
+          <tbody>
+            {losses.map(l => (
+              <tr key={l.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                <td className="py-2 font-semibold">{l.productName}</td>
+                <td style={{color:"#C62828",fontWeight:700}}>-{l.qty}</td>
+                <td>{l.reason}</td>
+                <td>{fmtDate(l.date)}</td>
+              </tr>
+            ))}
+            {losses.length===0 && <tr><td colSpan={4} className="py-8 text-center" style={{color:"#a39c8f"}}>Belum ada catatan kehilangan.</td></tr>}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+function LowStockPanel({ state, branding }) {
+  const inventory = state.inventory || [];
+  const low = inventory.filter(i => i.stock <= i.reorderLevel);
+  return (
+    <Card className="p-5">
+      <p className="font-bold mb-3" style={{color:branding.charcoal}}>Low Inventory Level Alerts ({low.length})</p>
+      {low.length===0 ? <p className="text-sm" style={{color:"#a39c8f"}}>Semua stok masih di atas batas minimum.</p> : (
+        <div className="flex flex-col divide-y" style={{borderColor:"var(--beige)"}}>
+          {low.map(i => (
+            <div key={i.id} className="py-2.5 flex items-center justify-between text-sm">
+              <span className="font-semibold">{i.name}</span>
+              <span>Stok <b style={{color:"#C62828"}}>{i.stock}</b> {i.unit} / batas minimum {i.reorderLevel}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ValuationPanel({ state, branding }) {
+  const inventory = state.inventory || [];
+  const total = inventory.reduce((s,i)=> s + i.stock * (i.cost||0), 0);
+  return (
+    <div className="flex flex-col gap-4">
+      <Card className="p-5">
+        <p className="text-xs font-bold uppercase" style={{color:"#a39c8f"}}>Total Inventory Valuation (Average Cost)</p>
+        <p className="text-2xl font-extrabold" style={{color:branding.charcoal}}>{fmtIDR(total)}</p>
+      </Card>
+      <Card className="p-5 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Product</th><th>Stock</th><th>Avg Cost</th><th>Value</th></tr></thead>
+          <tbody>
+            {inventory.map(i => (
+              <tr key={i.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                <td className="py-2 font-semibold">{i.name}</td>
+                <td>{i.stock} {i.unit}</td>
+                <td>{fmtIDR(i.cost||0)}</td>
+                <td className="font-semibold">{fmtIDR(i.stock*(i.cost||0))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+/* ---- Batch panels ---- */
+
+function BatchStatusPanel({ state, branding }) {
+  const batches = state.batches || [];
+  const inventory = state.inventory || [];
+  const statusOf = (b) => {
+    if (b.expiry && new Date(b.expiry) < new Date()) return { label: "Expired", bg:"#FFEBEE", fg:"#C62828" };
+    if (b.qty <= 0) return { label: "Depleted", bg:"#ECEFF1", fg:"#455A64" };
+    if (b.expiry && (new Date(b.expiry)-new Date()) < 7*86400000) return { label: "Expiring Soon", bg:"#FFF3E0", fg:"#E65100" };
+    return { label: "Active", bg:"#E8F5E9", fg:"#2E7D32" };
+  };
+  return (
+    <Card className="p-5 overflow-x-auto">
+      <p className="font-bold mb-3" style={{color:branding.charcoal}}>Product Batch Status ({batches.length})</p>
+      <table className="w-full text-sm">
+        <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Product</th><th>Batch No</th><th>Qty</th><th>Expiry</th><th>Status</th></tr></thead>
+        <tbody>
+          {batches.map(b => {
+            const item = inventory.find(x=>x.id===b.productId);
+            const st = statusOf(b);
+            return (
+              <tr key={b.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                <td className="py-2 font-semibold">{item?.name || "—"}</td>
+                <td>{b.batchNo}</td>
+                <td>{b.qty}</td>
+                <td>{b.expiry ? fmtDate(b.expiry) : "—"}</td>
+                <td><span className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{background:st.bg,color:st.fg}}>{st.label}</span></td>
+              </tr>
+            );
+          })}
+          {batches.length===0 && <tr><td colSpan={5} className="py-8 text-center" style={{color:"#a39c8f"}}>Belum ada batch.</td></tr>}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function BatchRenamePanel({ state, branding, updateState, actor }) {
+  const batches = state.batches || [];
+  const inventory = state.inventory || [];
+  const [edits, setEdits] = useState({});
+
+  const rename = (b) => {
+    const newName = (edits[b.id] ?? b.batchNo).trim();
+    if (!newName || newName === b.batchNo) return;
+    updateState(s => logAction({...s, batches:(s.batches||[]).map(x=>x.id===b.id?{...x,batchNo:newName}:x)}, actor, "Renamed batch", `${b.batchNo} → ${newName}`));
+  };
+
+  return (
+    <Card className="p-5">
+      <p className="font-bold mb-3" style={{color:branding.charcoal}}>Rename Batches</p>
+      <div className="flex flex-col gap-2">
+        {batches.map(b => {
+          const item = inventory.find(x=>x.id===b.productId);
+          return (
+            <div key={b.id} className="flex items-center gap-2">
+              <span className="text-sm w-40 truncate" style={{color:"#8a8378"}}>{item?.name}</span>
+              <TextInput className="flex-1" value={edits[b.id] ?? b.batchNo} onChange={e=>setEdits({...edits,[b.id]:e.target.value})} />
+              <Button variant="ghost" className="!text-xs !px-3 !py-1.5" onClick={()=>rename(b)}>Save</Button>
+            </div>
+          );
+        })}
+        {batches.length===0 && <p className="text-sm" style={{color:"#a39c8f"}}>Belum ada batch untuk diubah namanya.</p>}
+      </div>
+    </Card>
+  );
+}
+
+/* ---- Invoices panel (new/quick/recurring/list/e-invoice) ---- */
+
+function InvoicesPanel({ state, branding, updateState, actor, mode }) {
+  const invoices = state.invoices || [];
+  const [editing, setEditing] = useState(null);
+  const [viewing, setViewing] = useState(null);
+
+  const blank = () => ({
+    id: uid("tmp"), client: "", date: todayISO(), dueDate: addDays(todayISO(),7),
+    items: [{ desc:"", qty:1, price:0 }], status: "Unpaid", tax: 0,
+    recurring: mode==="recurring", recurFrequency: "Monthly",
+    eInvoice: mode==="elist",
+  });
+
+  const save = (inv) => {
+    const subtotal = inv.items.reduce((sum,it)=> sum + (Number(it.qty)||0)*(Number(it.price)||0), 0);
+    const taxAmount = subtotal * (Number(inv.tax)||0) / 100;
+    const total = subtotal + taxAmount;
+    updateState(s => {
+      const list = s.invoices || [];
+      const exists = list.some(x=>x.id===inv.id);
+      const finalInv = { ...inv, subtotal, taxAmount, total };
+      const invoices = exists ? list.map(x=>x.id===inv.id?finalInv:x) : [...list, {...finalInv, id: uid("invc"), number: "INV-"+Date.now().toString().slice(-8)}];
+      return logAction({...s, invoices}, actor, exists?"Edited invoice":"Created invoice", inv.client);
+    });
+    setEditing(null);
+  };
+  const toggleStatus = (inv) => updateState(s => ({...s, invoices:(s.invoices||[]).map(x=>x.id===inv.id?{...x,status: x.status==="Paid"?"Unpaid":"Paid"}:x)}));
+
+  let list = invoices;
+  let title = "Invoice List";
+  if (mode === "recurring") { list = invoices.filter(i=>i.recurring); title = "Recurring Invoices"; }
+  if (mode === "elist") { list = invoices.filter(i=>i.eInvoice); title = "e-Invoice List"; }
+
+  if (mode === "new" || mode === "quick" || mode === "recurring") {
+    return (
+      <Card className="p-5">
+        <div className="flex items-center justify-between mb-3">
+          <p className="font-bold" style={{color:branding.charcoal}}>{mode==="quick"?"Quick Invoice":mode==="recurring"?"Recurring Invoice":"Add New Invoice"}</p>
+          <Button onClick={()=>setEditing(blank())}><Plus size={14}/> {mode==="quick"?"Create Quick Invoice":"New Invoice"}</Button>
+        </div>
+        <p className="text-sm" style={{color:"#a39c8f"}}>
+          {mode==="quick" ? "Buat invoice satu baris dengan cepat untuk transaksi sederhana." :
+           mode==="recurring" ? "Invoice ini akan ditandai berulang (frekuensi diatur saat membuat)." :
+           "Buat invoice baru dengan rincian item lengkap."}
+        </p>
+        <div className="mt-4">
+          <InvoicesPanel state={state} branding={branding} updateState={updateState} actor={actor} mode={mode==="recurring"?"recurring-list":"list-embed"} />
+        </div>
+        {editing && <InvoiceEditorModal editing={editing} setEditing={setEditing} save={save} branding={branding} mode={mode} />}
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-center justify-between mb-3">
+        <p className="font-bold" style={{color:branding.charcoal}}>{title} ({list.length})</p>
+        {mode==="list" && <Button variant="ghost" onClick={()=>setEditing(blank())}><Plus size={14}/> New invoice</Button>}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Number</th><th>Client</th><th>Date</th><th>Due</th><th>Total</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            {list.map(inv => (
+              <tr key={inv.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                <td className="py-2 font-semibold">{inv.number}{inv.eInvoice && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded font-bold" style={{background:"#E3F2FD",color:"#1565C0"}}>e-Invoice</span>}</td>
+                <td>{inv.client}</td>
+                <td>{fmtDate(inv.date)}</td>
+                <td>{inv.dueDate ? fmtDate(inv.dueDate) : "—"}</td>
+                <td>{fmtIDR(inv.total||0)}</td>
+                <td><button onClick={()=>toggleStatus(inv)} className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: inv.status==="Paid" ? "#E8F5E9":"#FFF3E0", color: inv.status==="Paid"? branding.secondary : "#E65100" }}>{inv.status}</button></td>
+                <td className="text-right"><button onClick={()=>setViewing(inv)} className="p-1.5 rounded hover:bg-black/5"><Receipt size={14}/></button></td>
+              </tr>
+            ))}
+            {list.length===0 && <tr><td colSpan={7} className="py-8 text-center" style={{color:"#a39c8f"}}>Belum ada invoice.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {editing && <InvoiceEditorModal editing={editing} setEditing={setEditing} save={save} branding={branding} mode={mode} />}
+
+      {viewing && (
+        <Modal title={viewing.number} onClose={()=>setViewing(null)}>
+          <div id="invoice-print">
+            <p className="font-bold">{branding.legalName}</p>
+            <p className="text-sm mb-3" style={{color:"#8a8378"}}>{branding.address}</p>
+            <h3 className="text-center font-extrabold mb-3">INVOICE — {viewing.number}</h3>
+            <div className="flex justify-between text-sm mb-3">
+              <span>Kepada: <b>{viewing.client}</b></span>
+              <span>{fmtDate(viewing.date)}</span>
+            </div>
+            <table className="w-full text-sm border-collapse mb-3">
+              <thead><tr><th className="border px-2 py-1 text-left" style={{borderColor:"#999"}}>Uraian</th><th className="border px-2 py-1" style={{borderColor:"#999"}}>Qty</th><th className="border px-2 py-1" style={{borderColor:"#999"}}>Harga</th><th className="border px-2 py-1" style={{borderColor:"#999"}}>Jumlah</th></tr></thead>
+              <tbody>
+                {viewing.items.map((it,i)=>(
+                  <tr key={i}>
+                    <td className="border px-2 py-1.5" style={{borderColor:"#999"}}>{it.desc}</td>
+                    <td className="border px-2 py-1.5 text-center" style={{borderColor:"#999"}}>{it.qty}</td>
+                    <td className="border px-2 py-1.5 text-right" style={{borderColor:"#999"}}>{fmtIDR(it.price)}</td>
+                    <td className="border px-2 py-1.5 text-right" style={{borderColor:"#999"}}>{fmtIDR(it.qty*it.price)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="flex flex-col items-end text-sm gap-0.5">
+              <div>Subtotal: {fmtIDR(viewing.subtotal||viewing.total)}</div>
+              {viewing.tax>0 && <div>Tax ({viewing.tax}%): {fmtIDR(viewing.taxAmount||0)}</div>}
+              <div className="font-extrabold text-base">Total: {fmtIDR(viewing.total)}</div>
+            </div>
+          </div>
+          <Button className="mt-4 print:hidden" variant="ghost" onClick={()=>window.print && window.print()}>Print</Button>
+        </Modal>
+      )}
+    </Card>
+  );
+}
+
+function InvoiceEditorModal({ editing, setEditing, save, branding, mode }) {
+  return (
+    <Modal title={mode==="quick" ? "Quick Invoice" : "Invoice"} onClose={()=>setEditing(null)} wide>
+      <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Client / Company"><TextInput value={editing.client} onChange={e=>setEditing({...editing,client:e.target.value})}/></Field>
+          <Field label="Date"><TextInput type="date" value={editing.date} onChange={e=>setEditing({...editing,date:e.target.value})}/></Field>
+          <Field label="Due Date"><TextInput type="date" value={editing.dueDate} onChange={e=>setEditing({...editing,dueDate:e.target.value})}/></Field>
+          <Field label="Tax (%)"><TextInput type="number" value={editing.tax} onChange={e=>setEditing({...editing,tax:Number(e.target.value)})}/></Field>
+          {mode === "recurring" && (
+            <Field label="Frequency">
+              <Select value={editing.recurFrequency} onChange={e=>setEditing({...editing,recurFrequency:e.target.value})}>
+                {["Weekly","Monthly","Quarterly","Yearly"].map(f=><option key={f}>{f}</option>)}
+              </Select>
+            </Field>
+          )}
+          <Field label="e-Invoice">
+            <Select value={editing.eInvoice ? "Yes" : "No"} onChange={e=>setEditing({...editing,eInvoice:e.target.value==="Yes"})}>
+              <option>No</option><option>Yes</option>
+            </Select>
+          </Field>
+        </div>
+        <p className="text-sm font-bold mt-2" style={{color:branding.charcoal}}>Items</p>
+        {editing.items.map((it,i)=>(
+          <div key={i} className="flex gap-2 items-center">
+            <TextInput className="flex-1" placeholder="Description" value={it.desc} onChange={e=>{const items=[...editing.items];items[i]={...items[i],desc:e.target.value};setEditing({...editing,items});}} />
+            <TextInput type="number" className="w-20" placeholder="Qty" value={it.qty} onChange={e=>{const items=[...editing.items];items[i]={...items[i],qty:Number(e.target.value)};setEditing({...editing,items});}} />
+            <TextInput type="number" className="w-32" placeholder="Price" value={it.price} onChange={e=>{const items=[...editing.items];items[i]={...items[i],price:Number(e.target.value)};setEditing({...editing,items});}} />
+            <button onClick={()=>setEditing({...editing, items: editing.items.filter((_,j)=>j!==i)})} className="p-1.5"><X size={14}/></button>
+          </div>
+        ))}
+        {mode !== "quick" && (
+          <Button variant="ghost" className="self-start !text-xs !px-3 !py-1.5" onClick={()=>setEditing({...editing, items:[...editing.items,{desc:"",qty:1,price:0}]})}><Plus size={12}/> Add line</Button>
+        )}
+        <div className="flex justify-end font-bold mt-2">Total: {fmtIDR(editing.items.reduce((s,it)=>s+(Number(it.qty)||0)*(Number(it.price)||0),0) * (1+(Number(editing.tax)||0)/100))}</div>
+        <Button onClick={()=>save(editing)}>Save invoice</Button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ---- Reports panel: covers all requested report types ---- */
+
+const REPORT_TYPES = [
+  "Transaction History/Ledger","Sales/Payment Report","Client-wise Unpaid Invoice Report",
+  "Purchase/Payment Report","Supplier-wise Unpaid Purchases/Expenses Report","Product Report",
+  "Sales By Client","Sales By Category","Sales By Product","Invoice Aging",
+  "History Of Sales/Payment","Profit and Loss Report","Sale/Purchase Tax Report",
+  "Detailed Sales Report","Detailed Purchase Report","Sales Return Report",
+  "Sale Order Report","Purchase Order Report","Expense Report","Detailed Expense Report",
+  "Commission Report","Payment Account Report","Cash/Bank Report",
+];
+
+function ReportsPanel({ state, branding }) {
+  const [type, setType] = useState(REPORT_TYPES[0]);
+  const invoices = state.invoices || [];
+  const purchases = state.purchases || [];
+  const expenses = state.expenses || [];
+  const payments = state.payments || [];
+  const otherIncome = state.otherIncome || [];
+  const saleOrders = state.saleOrders || [];
+  const purchaseOrders = state.purchaseOrders || [];
+  const salesReturns = state.salesReturns || [];
+  const commissions = state.commissions || [];
+
+  const Table = ({ headers, rows }) => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead><tr className="text-left" style={{color:"#a39c8f"}}>{headers.map(h=><th key={h} className="py-1.5 pr-3">{h}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((r,i)=>(
+            <tr key={i} className="border-t" style={{borderColor:"var(--beige)"}}>
+              {r.map((c,j)=><td key={j} className="py-2 pr-3">{c}</td>)}
+            </tr>
+          ))}
+          {rows.length===0 && <tr><td colSpan={headers.length} className="py-8 text-center" style={{color:"#a39c8f"}}>Tidak ada data.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  const groupSum = (arr, keyFn, amtFn) => {
+    const map = {};
+    arr.forEach(x => { const k = keyFn(x); map[k] = (map[k]||0) + amtFn(x); });
+    return Object.entries(map).sort((a,b)=>b[1]-a[1]);
+  };
+
+  let body = null;
+  switch (type) {
+    case "Transaction History/Ledger":
+    case "History Of Sales/Payment": {
+      const ledger = [
+        ...invoices.map(i=>({date:i.date, type:"Invoice", ref:i.number, party:i.client, amount:i.total||0})),
+        ...payments.map(p=>({date:p.date, type:"Payment", ref:p.type, party:p.party, amount:p.amount})),
+        ...purchases.map(p=>({date:p.date, type:"Purchase", ref:"-", party:p.supplier, amount:-(p.amount||0)})),
+        ...expenses.map(e=>({date:e.date, type:"Expense", ref:e.category, party:"-", amount:-(e.amount||0)})),
+      ].sort((a,b)=> new Date(b.date)-new Date(a.date));
+      body = <Table headers={["Date","Type","Ref","Party","Amount"]} rows={ledger.map(l=>[fmtDate(l.date),l.type,l.ref,l.party,fmtIDR(l.amount)])} />;
+      break;
+    }
+    case "Sales/Payment Report": {
+      const totalSales = invoices.reduce((s,i)=>s+(i.total||0),0);
+      const totalPaid = payments.filter(p=>p.type==="Invoice Payment").reduce((s,p)=>s+p.amount,0);
+      body = <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Card className="p-4"><p className="text-xs" style={{color:"#a39c8f"}}>Total Sales</p><p className="text-xl font-extrabold">{fmtIDR(totalSales)}</p></Card>
+          <Card className="p-4"><p className="text-xs" style={{color:"#a39c8f"}}>Total Payments Received</p><p className="text-xl font-extrabold">{fmtIDR(totalPaid)}</p></Card>
+        </div>
+        <Table headers={["Invoice","Client","Date","Total","Status"]} rows={invoices.map(i=>[i.number,i.client,fmtDate(i.date),fmtIDR(i.total||0),i.status])} />
+      </div>;
+      break;
+    }
+    case "Client-wise Unpaid Invoice Report": {
+      const unpaid = invoices.filter(i=>i.status==="Unpaid");
+      const grouped = groupSum(unpaid, i=>i.client, i=>i.total||0);
+      body = <Table headers={["Client","Outstanding"]} rows={grouped.map(([c,a])=>[c,fmtIDR(a)])} />;
+      break;
+    }
+    case "Purchase/Payment Report": {
+      const totalPurchase = purchases.reduce((s,p)=>s+(p.amount||0),0);
+      body = <div className="flex flex-col gap-3">
+        <Card className="p-4"><p className="text-xs" style={{color:"#a39c8f"}}>Total Purchases</p><p className="text-xl font-extrabold">{fmtIDR(totalPurchase)}</p></Card>
+        <Table headers={["Supplier","Date","Amount","Status"]} rows={purchases.map(p=>[p.supplier,fmtDate(p.date),fmtIDR(p.amount),p.status])} />
+      </div>;
+      break;
+    }
+    case "Supplier-wise Unpaid Purchases/Expenses Report": {
+      const unpaid = purchases.filter(p=>p.status==="Unpaid");
+      const grouped = groupSum(unpaid, p=>p.supplier, p=>p.amount||0);
+      body = <Table headers={["Supplier","Outstanding"]} rows={grouped.map(([s,a])=>[s,fmtIDR(a)])} />;
+      break;
+    }
+    case "Product Report":
+    case "Sales By Product": {
+      const map = {};
+      invoices.forEach(inv => (inv.items||[]).forEach(it => {
+        if (!it.desc) return;
+        map[it.desc] = map[it.desc] || { qty: 0, revenue: 0 };
+        map[it.desc].qty += Number(it.qty)||0;
+        map[it.desc].revenue += (Number(it.qty)||0)*(Number(it.price)||0);
+      }));
+      const rows = Object.entries(map).sort((a,b)=>b[1].revenue-a[1].revenue);
+      body = <Table headers={["Product/Item","Qty Sold","Revenue"]} rows={rows.map(([n,d])=>[n,d.qty,fmtIDR(d.revenue)])} />;
+      break;
+    }
+    case "Sales By Client": {
+      const grouped = groupSum(invoices, i=>i.client, i=>i.total||0);
+      body = <Table headers={["Client","Total Sales"]} rows={grouped.map(([c,a])=>[c,fmtIDR(a)])} />;
+      break;
+    }
+    case "Sales By Category": {
+      const map = {};
+      invoices.forEach(inv => (inv.items||[]).forEach(it => {
+        const item = (state.inventory||[]).find(p=>p.name===it.desc);
+        const cat = item?.category || "Uncategorized";
+        map[cat] = (map[cat]||0) + (Number(it.qty)||0)*(Number(it.price)||0);
+      }));
+      body = <Table headers={["Category","Revenue"]} rows={Object.entries(map).sort((a,b)=>b[1]-a[1]).map(([c,a])=>[c,fmtIDR(a)])} />;
+      break;
+    }
+    case "Invoice Aging": {
+      const today = new Date();
+      const buckets = { "Current": 0, "1-30 days": 0, "31-60 days": 0, "60+ days": 0 };
+      invoices.filter(i=>i.status==="Unpaid").forEach(i => {
+        const due = i.dueDate ? new Date(i.dueDate) : new Date(i.date);
+        const days = Math.floor((today-due)/86400000);
+        const k = days<=0 ? "Current" : days<=30 ? "1-30 days" : days<=60 ? "31-60 days" : "60+ days";
+        buckets[k] += i.total||0;
+      });
+      body = <Table headers={["Aging Bucket","Outstanding"]} rows={Object.entries(buckets).map(([k,v])=>[k,fmtIDR(v)])} />;
+      break;
+    }
+    case "Profit and Loss Report": {
+      const revenue = invoices.reduce((s,i)=>s+(i.total||0),0) + otherIncome.reduce((s,i)=>s+i.amount,0);
+      const cost = purchases.reduce((s,p)=>s+(p.amount||0),0) + expenses.reduce((s,e)=>s+e.amount,0);
+      const profit = revenue - cost;
+      body = <div className="flex flex-col gap-2 text-sm max-w-md">
+        <div className="flex justify-between"><span>Revenue (Sales + Other Income)</span><b>{fmtIDR(revenue)}</b></div>
+        <div className="flex justify-between"><span>Costs (Purchases + Expenses)</span><b>{fmtIDR(cost)}</b></div>
+        <div className="flex justify-between border-t pt-2 text-base font-extrabold" style={{borderColor:"var(--beige)", color: profit>=0?branding.secondary:"#C62828"}}><span>Net Profit / Loss</span><span>{fmtIDR(profit)}</span></div>
+      </div>;
+      break;
+    }
+    case "Sale/Purchase Tax Report": {
+      const salesTax = invoices.reduce((s,i)=>s+(i.taxAmount||0),0);
+      body = <div className="flex flex-col gap-2 text-sm max-w-md">
+        <div className="flex justify-between"><span>Total Sales Tax Collected</span><b>{fmtIDR(salesTax)}</b></div>
+        <p className="text-xs mt-2" style={{color:"#a39c8f"}}>Purchase tax belum dilacak per-item — tambahkan field pajak di Purchase jika diperlukan.</p>
+      </div>;
+      break;
+    }
+    case "Detailed Sales Report": {
+      const rows = [];
+      invoices.forEach(inv => (inv.items||[]).forEach(it => rows.push([inv.number, inv.client, fmtDate(inv.date), it.desc, it.qty, fmtIDR(it.price), fmtIDR(it.qty*it.price)])));
+      body = <Table headers={["Invoice","Client","Date","Item","Qty","Price","Amount"]} rows={rows} />;
+      break;
+    }
+    case "Detailed Purchase Report":
+      body = <Table headers={["Supplier","Date","Amount","Status"]} rows={purchases.map(p=>[p.supplier,fmtDate(p.date),fmtIDR(p.amount),p.status])} />;
+      break;
+    case "Sales Return Report":
+      body = <Table headers={["Client","Invoice Ref","Date","Amount"]} rows={salesReturns.map(r=>[r.client,r.invoiceRef,fmtDate(r.date),fmtIDR(r.amount)])} />;
+      break;
+    case "Sale Order Report":
+      body = <Table headers={["Client","Date","Amount","Status","Channel"]} rows={saleOrders.map(o=>[o.client,fmtDate(o.date),fmtIDR(o.amount),o.status,o.channel])} />;
+      break;
+    case "Purchase Order Report":
+      body = <Table headers={["Supplier","Date","Amount","Status"]} rows={purchaseOrders.map(o=>[o.supplier,fmtDate(o.date),fmtIDR(o.amount),o.status])} />;
+      break;
+    case "Expense Report": {
+      const grouped = groupSum(expenses, e=>e.category, e=>e.amount||0);
+      body = <Table headers={["Category","Total"]} rows={grouped.map(([c,a])=>[c,fmtIDR(a)])} />;
+      break;
+    }
+    case "Detailed Expense Report":
+      body = <Table headers={["Category","Date","Amount","Paid Via","Notes"]} rows={expenses.map(e=>[e.category,fmtDate(e.date),fmtIDR(e.amount),e.paidVia,e.notes])} />;
+      break;
+    case "Commission Report":
+      body = <Table headers={["Agent","Ref","Date","Amount","Status"]} rows={commissions.map(c=>[c.agentName,c.invoiceRef,fmtDate(c.date),fmtIDR(c.amount),c.status])} />;
+      break;
+    case "Payment Account Report": {
+      const grouped = groupSum(payments, p=>p.account, p=>p.amount||0);
+      body = <Table headers={["Account","Total"]} rows={grouped.map(([a,v])=>[a,fmtIDR(v)])} />;
+      break;
+    }
+    case "Cash/Bank Report":
+      body = <Table headers={["Type","Party","Account","Date","Amount"]} rows={payments.map(p=>[p.type,p.party,p.account,fmtDate(p.date),fmtIDR(p.amount)])} />;
+      break;
+    default:
+      body = null;
+  }
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
+        <p className="font-bold" style={{color:branding.charcoal}}>Reports</p>
+        <Select value={type} onChange={e=>setType(e.target.value)} className="max-w-xs">
+          {REPORT_TYPES.map(t=><option key={t}>{t}</option>)}
+        </Select>
+      </div>
+      {body}
+    </Card>
+  );
+}
+
+/* -------------------------------- Check-in flow -------------------------------- */
+
+const CHECKIN_STEPS = ["Booking", "Guest", "Identity", "Room", "Confirm"];
+
+function NewBookingModal({ state, branding, onClose, onCreate }) {
+  const [form, setForm] = useState({
+    guestName: "", roomTypeId: state.roomTypes[0]?.id || "", checkIn: todayISO(), checkOut: addDays(todayISO(),1),
+    source: "Walk-in", paymentStatus: "Pay at hotel",
+  });
+  const type = state.roomTypes.find(t=>t.id===form.roomTypeId);
+  const submit = () => {
+    if (!form.guestName.trim()) return;
+    onCreate({
+      id: uid("bk"), bid: "WI-" + Date.now().toString().slice(-8),
+      guestName: form.guestName.trim(), roomId: null,
+      checkIn: form.checkIn, checkOut: form.checkOut,
+      source: form.source, status: "Pending", paymentStatus: form.paymentStatus,
+      rate: type?.baseRate || 0,
+    });
+  };
+  return (
+    <Modal title="New Walk-in / Reservation" onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <Field label="Guest name"><TextInput value={form.guestName} onChange={e=>setForm({...form,guestName:e.target.value})} autoFocus /></Field>
+        <Field label="Room type">
+          <Select value={form.roomTypeId} onChange={e=>setForm({...form,roomTypeId:e.target.value})}>
+            {state.roomTypes.map(t=><option key={t.id} value={t.id}>{t.name} — {fmtIDR(t.baseRate)}</option>)}
+          </Select>
+        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Check-in"><TextInput type="date" value={form.checkIn} onChange={e=>setForm({...form,checkIn:e.target.value})} /></Field>
+          <Field label="Check-out"><TextInput type="date" value={form.checkOut} onChange={e=>setForm({...form,checkOut:e.target.value})} /></Field>
+        </div>
+        <Field label="Source">
+          <Select value={form.source} onChange={e=>setForm({...form,source:e.target.value})}>
+            {["Walk-in","Direct","Phone","WhatsApp"].map(s=><option key={s}>{s}</option>)}
+          </Select>
+        </Field>
+        <Button onClick={submit}>Create & start check-in</Button>
+      </div>
+    </Modal>
+  );
+}
+
+function CheckinFlow({ booking, state, branding, onClose, onComplete }) {
+  const [step, setStep] = useState(0);
+  const room = state.rooms.find(r => r.id === booking.roomId);
+  const [guest, setGuest] = useState({
+    bookingName: booking.guestName || "",
+    name: booking.guestName || "",
+    numGuests: 1,
+    homeAddress: "",
+    origin: "",
+    nationality: "Indonesia",
+    phone: "",
+    email: "",
+    idType: "KTP",
+    idNumber: "",
+    purposeOfStay: "",
+    escortedBy: "",
+    notes: "",
+  });
+  const [deposit, setDeposit] = useState("");
+  const [idPhoto, setIdPhoto] = useState(null);
+  const [selectedRoomId, setSelectedRoomId] = useState(booking.roomId || "");
+  const [signed, setSigned] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState(booking.paymentStatus === "Prepaid" ? "Prepaid" : "");
+  const [errors, setErrors] = useState([]);
+
+  const availableRooms = state.rooms.filter(r => r.status !== "OOO" && (r.id === booking.roomId || r.status === "VC" || r.status === "VD"));
+
+  const validateStep = () => {
+    const errs = [];
+    if (step === 1) {
+      if (!guest.name.trim()) errs.push("Full guest name is required.");
+      if (!guest.phone.trim()) errs.push("Guest phone number is required.");
+    }
+    if (step === 2) {
+      if (!idPhoto) errs.push("Identity document has not been uploaded.");
+    }
+    if (step === 3) {
+      if (!selectedRoomId) errs.push("A room must be assigned before check-in.");
+      const r = state.rooms.find(x => x.id === selectedRoomId);
+      if (r && r.status === "OOO") errs.push(`Room ${r.number} is Out of Order and cannot be assigned.`);
+    }
+    setErrors(errs);
+    return errs.length === 0;
+  };
+
+  const next = () => { if (validateStep()) setStep(s => Math.min(s+1, CHECKIN_STEPS.length-1)); };
+  const back = () => { setErrors([]); setStep(s => Math.max(s-1, 0)); };
+
+  const finish = () => {
+    const errs = [];
+    if (!signed) errs.push("Guest signature is required to complete check-in.");
+    if (!paymentMethod) errs.push("Select how this stay is being paid (Cash / Card / Prepaid).");
+    if (errs.length) { setErrors(errs); return; }
+    onComplete({ booking, guest, roomId: selectedRoomId, paymentMethod });
+  };
+
+  return (
+    <Modal title={`Digital Check-in · ${booking.bid}`} onClose={onClose} wide>
+      <div className="flex items-center gap-2 mb-6">
+        {CHECKIN_STEPS.map((s, i) => (
+          <React.Fragment key={s}>
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold" style={{ background: i<=step? branding.primary : "var(--beige)", color: i<=step? "#fff": "#a39c8f" }}>
+                {i < step ? <Check size={14}/> : i+1}
+              </div>
+              <span className="text-xs font-semibold hidden sm:inline" style={{ color: i<=step? branding.charcoal : "#a39c8f" }}>{s}</span>
+            </div>
+            {i < CHECKIN_STEPS.length-1 && <div className="flex-1 h-0.5" style={{ background: i<step? branding.primary : "var(--beige)" }} />}
+          </React.Fragment>
+        ))}
+      </div>
+
+      {errors.length > 0 && (
+        <div className="mb-4 p-3 rounded-lg text-sm flex flex-col gap-1" style={{ background: "#FFEBEE", color: "#C62828" }}>
+          {errors.map((e,i)=>(<div key={i} className="flex items-center gap-2"><AlertTriangle size={14}/>{e}</div>))}
+        </div>
+      )}
+
+      {step === 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+          <div><span style={{color:"#a39c8f"}}>Booking ID</span><p className="font-bold">{booking.bid}</p></div>
+          <div><span style={{color:"#a39c8f"}}>Source</span><p className="font-bold">{booking.source}</p></div>
+          <div><span style={{color:"#a39c8f"}}>Check-in</span><p className="font-bold">{fmtDate(booking.checkIn)}</p></div>
+          <div><span style={{color:"#a39c8f"}}>Check-out</span><p className="font-bold">{fmtDate(booking.checkOut)}</p></div>
+          <div><span style={{color:"#a39c8f"}}>Room Type</span><p className="font-bold">{state.roomTypes.find(t=>t.id===room?.typeId)?.name || "—"}</p></div>
+          <div><span style={{color:"#a39c8f"}}>Payment</span><p className="font-bold">{booking.paymentStatus}</p></div>
+        </div>
+      )}
+
+      {step === 1 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field label="Booking Name (as booked)"><TextInput value={guest.bookingName} onChange={e=>setGuest({...guest,bookingName:e.target.value})} /></Field>
+          <Field label="Full Guest Name"><TextInput value={guest.name} onChange={e=>setGuest({...guest,name:e.target.value})} /></Field>
+          <Field label="No. of Guest"><TextInput type="number" min="1" value={guest.numGuests} onChange={e=>setGuest({...guest,numGuests:Number(e.target.value)})} /></Field>
+          <Field label="Phone"><TextInput value={guest.phone} onChange={e=>setGuest({...guest,phone:e.target.value})} placeholder="+62..." /></Field>
+          <Field label="Email"><TextInput value={guest.email} onChange={e=>setGuest({...guest,email:e.target.value})} /></Field>
+          <Field label="Home Address"><TextInput value={guest.homeAddress} onChange={e=>setGuest({...guest,homeAddress:e.target.value})} /></Field>
+          <Field label="Origin (Asal)"><TextInput value={guest.origin} onChange={e=>setGuest({...guest,origin:e.target.value})} placeholder="e.g. Palu, Makassar" /></Field>
+          <Field label="Nationality (Kewarganegaraan)"><TextInput value={guest.nationality} onChange={e=>setGuest({...guest,nationality:e.target.value})} /></Field>
+          <Field label="ID Type">
+            <Select value={guest.idType} onChange={e=>setGuest({...guest,idType:e.target.value})}>
+              {["KTP","SIM","Passport","KITAS","KITAP","Other"].map(t=><option key={t}>{t}</option>)}
+            </Select>
+          </Field>
+          <Field label="ID Number"><TextInput value={guest.idNumber} onChange={e=>setGuest({...guest,idNumber:e.target.value})} /></Field>
+          <Field label="Purpose of Stay"><TextInput value={guest.purposeOfStay} onChange={e=>setGuest({...guest,purposeOfStay:e.target.value})} placeholder="e.g. Business, Leisure" /></Field>
+          <Field label="Escorted By (optional)"><TextInput value={guest.escortedBy} onChange={e=>setGuest({...guest,escortedBy:e.target.value})} /></Field>
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="flex flex-col items-center gap-4 py-4">
+          <div className="w-full max-w-sm aspect-video rounded-xl border-2 border-dashed flex items-center justify-center flex-col gap-2" style={{ borderColor: "var(--beige)", background: idPhoto ? "#E8F5E9" : "#FBF9F5" }}>
+            {idPhoto ? (
+              <>
+                <Check size={28} style={{ color: branding.secondary }} />
+                <p className="text-sm font-semibold" style={{ color: branding.secondary }}>{guest.idType} captured</p>
+              </>
+            ) : (
+              <>
+                <Camera size={28} style={{ color: "#a39c8f" }} />
+                <p className="text-sm" style={{ color: "#a39c8f" }}>No document captured yet</p>
+              </>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => setIdPhoto(uid("doc"))}><Camera size={16}/> Take Photo</Button>
+            <Button variant="ghost" onClick={() => setIdPhoto(uid("doc"))}><ImageIcon size={16}/> Upload File</Button>
+            {idPhoto && <Button variant="ghost" onClick={() => setIdPhoto(null)}><Trash2 size={16}/> Retake</Button>}
+          </div>
+          <p className="text-xs text-center max-w-sm" style={{ color: "#a39c8f" }}>
+            Stored in private object storage. Only Front Office and Master can view; every view is written to the audit log.
+          </p>
+        </div>
+      )}
+
+      {step === 3 && (
+        <div>
+          <p className="text-sm mb-3" style={{ color: "#8a8378" }}>Rooms available for this type and date range:</p>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {availableRooms.map(r => (
+              <button key={r.id} onClick={() => setSelectedRoomId(r.id)}
+                className="p-3 rounded-xl border-2 text-left"
+                style={{ borderColor: selectedRoomId===r.id ? branding.primary : "var(--beige)", background: selectedRoomId===r.id ? "#FFF3E0" : "#fff" }}>
+                <div className="flex items-center justify-between">
+                  <span className="font-bold" style={{color:branding.charcoal}}>{r.number}</span>
+                  <StatusPill code={r.status} statuses={state.roomStatuses} />
+                </div>
+                <p className="text-xs mt-1" style={{color:"#a39c8f"}}>Floor {r.floor}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {step === 4 && (
+        <div className="flex flex-col gap-4">
+          {/* Print-only registration card header */}
+          <div className="hidden print:block mb-2">
+            <p className="font-bold text-lg">{branding.legalName}</p>
+            <p className="text-sm">{branding.address}</p>
+            <h2 className="text-center font-extrabold text-lg my-3">REGISTRATION CARD</h2>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm p-4 rounded-xl print:p-0 print:rounded-none" style={{background:"#FBF9F5"}}>
+            <div><span style={{color:"#a39c8f"}}>Guest</span><p className="font-bold">{guest.name}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Booking Name</span><p className="font-bold">{guest.bookingName || "—"}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Room</span><p className="font-bold">{state.rooms.find(r=>r.id===selectedRoomId)?.number}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Room Type</span><p className="font-bold">{state.roomTypes.find(t=>t.id===state.rooms.find(r=>r.id===selectedRoomId)?.typeId)?.name}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Check-in</span><p className="font-bold">{fmtDate(booking.checkIn)}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Check-out</span><p className="font-bold">{fmtDate(booking.checkOut)}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Phone</span><p className="font-bold">{guest.phone || "—"}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Email</span><p className="font-bold">{guest.email || "—"}</p></div>
+            <div><span style={{color:"#a39c8f"}}>ID</span><p className="font-bold">{guest.idType} {guest.idNumber || "—"}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Origin / Nationality</span><p className="font-bold">{guest.origin || "—"} / {guest.nationality}</p></div>
+            <div><span style={{color:"#a39c8f"}}>No. of Guest</span><p className="font-bold">{guest.numGuests || 1}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Purpose of Stay</span><p className="font-bold">{guest.purposeOfStay || "—"}</p></div>
+            <div className="col-span-2"><span style={{color:"#a39c8f"}}>Home Address</span><p className="font-bold">{guest.homeAddress || "—"}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Deposit</span><p className="font-bold">{deposit ? fmtIDR(Number(deposit)) : "—"}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Booking Source</span><p className="font-bold">{booking.source}</p></div>
+          </div>
+
+          <div className="hidden print:block text-xs mt-2" style={{color:"#555"}}>
+            <p className="font-bold mb-1">Terms & Conditions</p>
+            <p>Guest agrees to hotel check-in/check-out times, is responsible for any loss or damage to hotel property during the stay, and confirms this is a non-smoking room unless otherwise assigned. Full terms available at the front desk.</p>
+          </div>
+
+          <div className="print:hidden">
+            <p className="text-sm font-semibold mb-2" style={{color:branding.charcoal}}>Payment method for this stay</p>
+            {booking.paymentStatus === "Prepaid" ? (
+              <div className="px-3 py-2 rounded-lg text-sm font-semibold" style={{background:"#E8F5E9", color:branding.secondary}}>
+                Already paid via {booking.source} (Prepaid) — no payment collected at front desk.
+              </div>
+            ) : (
+              <div className="flex gap-2 flex-wrap">
+                {["Cash","Credit","Debit","Transfer","QRIS"].map(m => (
+                  <button key={m} onClick={()=>setPaymentMethod(m)} className="flex-1 min-w-[90px] px-4 py-2.5 rounded-xl text-sm font-semibold border-2"
+                    style={{ borderColor: paymentMethod===m ? branding.primary : "var(--beige)", background: paymentMethod===m ? "#FFF3E0" : "#fff", color: branding.charcoal }}>
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 print:hidden">
+            <Field label="Deposit (optional, Rp)"><TextInput type="number" value={deposit} onChange={e=>setDeposit(e.target.value)} placeholder="e.g. 100000" /></Field>
+            <Field label="Notes / Keterangan (optional)">
+              <TextInput value={guest.notes} onChange={e=>setGuest({...guest,notes:e.target.value})} placeholder="e.g. late arrival, extra pillow" />
+            </Field>
+          </div>
+          <div className="print:hidden">
+            <p className="text-sm font-semibold mb-2" style={{color:branding.charcoal}}>Guest signature</p>
+            <button onClick={() => setSigned(true)} className="w-full h-24 rounded-xl border-2 border-dashed flex items-center justify-center gap-2 text-sm" style={{ borderColor: signed? branding.secondary : "var(--beige)", color: signed ? branding.secondary : "#a39c8f" }}>
+              <PenLine size={18}/> {signed ? "Signed on touchpad" : "Tap to sign on touchscreen"}
+            </button>
+          </div>
+          <div className="hidden print:grid grid-cols-2 gap-8 mt-8 text-xs text-center">
+            <div><p className="mb-10">Guest Signature</p><p className="border-t pt-1" style={{borderColor:"#999"}}>{guest.name}</p></div>
+            <div><p className="mb-10">Front Office</p><p className="border-t pt-1" style={{borderColor:"#999"}}>Receptionist</p></div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex justify-between mt-6 print:hidden">
+        <Button variant="ghost" onClick={step===0?onClose:back}>{step===0? "Cancel" : "Back"}</Button>
+        <div className="flex gap-2">
+          {step === CHECKIN_STEPS.length-1 && (
+            <Button variant="ghost" onClick={()=>window.print && window.print()}>Print Registration Card</Button>
+          )}
+          {step < CHECKIN_STEPS.length-1
+            ? <Button onClick={next}>Continue</Button>
+            : <Button variant="secondary" onClick={finish}><Check size={16}/> Confirm Check-in</Button>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* -------------------------------- Folio -------------------------------- */
+
+function Folio({ state, branding, updateState, actor }) {
+  const visible = state.bookings.filter(b => b.status === "Checked-in" || (b.status === "Checked-out" && b.checkOutTime && b.checkOutTime.slice(0,10) === todayISO()));
+  const [selected, setSelected] = useState(visible[0]?.id || null);
+  const booking = state.bookings.find(b => b.id === selected);
+  const room = booking && state.rooms.find(r => r.id === booking.roomId);
+  const nights = booking ? Math.max(1, Math.round((new Date(booking.checkOut)-new Date(booking.checkIn))/86400000)) : 0;
+  const [mode, setMode] = useState(null); // null | "charge" | "payment"
+  const [form, setForm] = useState({ desc: "", amount: "" });
+
+  const folioItems = booking?.folioItems || [];
+  const totalDebit = folioItems.filter(i=>i.type==="Debit").reduce((s,i)=>s+i.amount,0);
+  const totalKredit = folioItems.filter(i=>i.type==="Kredit").reduce((s,i)=>s+i.amount,0);
+  const sisaTagihan = totalDebit - totalKredit;
+
+  const pushItem = (item) => {
+    updateState(s => {
+      const bookings = s.bookings.map(b => b.id===booking.id ? { ...b, folioItems: [...(b.folioItems||[]), item] } : b);
+      return logAction({...s, bookings}, actor, item.type==="Debit"?"Added folio charge":"Recorded payment", `${booking.bid} · ${item.desc} · ${fmtIDR(item.amount)}`);
+    });
+  };
+
+  const submitForm = () => {
+    const amt = Number(form.amount);
+    if (!form.desc.trim() || !amt) return;
+    pushItem({
+      id: uid("fi"),
+      ref: (mode==="charge" ? "FO" : "CR") + String(Math.floor(Math.random()*90000)+10000),
+      desc: form.desc.trim(),
+      type: mode==="charge" ? "Debit" : "Kredit",
+      amount: amt,
+    });
+    setForm({ desc:"", amount:"" });
+    setMode(null);
+  };
+
+  const checkout = () => {
+    if (sisaTagihan > 0) {
+      const ok = window.confirm(`Sisa tagihan masih ${fmtIDR(sisaTagihan)}. Tetap check-out tanpa pelunasan penuh?`);
+      if (!ok) return;
+    }
+    updateState(s => {
+      const bookings = s.bookings.map(b => b.id===booking.id ? { ...b, status:"Checked-out", checkOutTime: new Date().toISOString() } : b);
+      const rooms = s.rooms.map(r => r.id===booking.roomId ? { ...r, status:"VD" } : r);
+      return logAction({...s, bookings, rooms}, actor, "Checked out guest", `${booking.guestName} · Room ${room?.number} · sisa ${fmtIDR(sisaTagihan)}`);
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-extrabold print:hidden" style={{ color: branding.charcoal }}>Guest Folio</h1>
+      <div className="grid grid-cols-1 md:grid-cols-[280px_1fr] gap-5">
+        <Card className="p-3 print:hidden">
+          <p className="text-xs font-bold uppercase px-2 py-1" style={{color:"#a39c8f"}}>In-house & today's check-outs</p>
+          <div className="flex flex-col gap-1">
+            {visible.map(b => {
+              const r = state.rooms.find(x=>x.id===b.roomId);
+              return (
+                <button key={b.id} onClick={()=>{setSelected(b.id); setMode(null);}} className="text-left px-3 py-2 rounded-lg text-sm" style={{ background: selected===b.id ? "var(--beige)" : "transparent" }}>
+                  <p className="font-semibold" style={{color:branding.charcoal}}>{b.guestName}</p>
+                  <p className="text-xs" style={{color:"#a39c8f"}}>Room {r?.number} · {b.bid} · {b.status}</p>
+                </button>
+              );
+            })}
+            {visible.length===0 && <p className="text-sm px-3 py-4" style={{color:"#a39c8f"}}>No guests currently checked in.</p>}
+          </div>
+        </Card>
+
+        {booking ? (
+          <div className="flex flex-col gap-4">
+            {/* Printable invoice — mirrors Hotel Gajah Mada's paper bill format */}
+            <Card className="p-8" id="folio-print">
+              <div className="mb-4">
+                <p className="font-bold" style={{color:branding.charcoal}}>{branding.legalName}</p>
+                <p className="text-sm" style={{color:"#8a8378"}}>{branding.address}</p>
+              </div>
+              <h2 className="text-center font-extrabold text-lg mb-4" style={{color:branding.charcoal}}>INVOICE</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-1 text-sm mb-4">
+                <div><span style={{color:"#8a8378"}}>Kepada</span></div>
+                <div></div>
+                <div className="font-bold uppercase">{booking.guestName}</div>
+                <div></div>
+                <div>{booking.nationality || "Indonesia"}</div>
+                <div></div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-1 text-sm mb-4">
+                <div className="flex justify-between"><span style={{color:"#8a8378"}}>Nomor Kamar</span><span className="font-semibold">: {room?.number}</span></div>
+                <div className="flex justify-between"><span style={{color:"#8a8378"}}>Check In</span><span className="font-semibold">: {fmtDate(booking.checkIn)}</span></div>
+                <div className="flex justify-between"><span style={{color:"#8a8378"}}>Mata Uang</span><span className="font-semibold">: Rp (Rupiah)</span></div>
+                <div className="flex justify-between"><span style={{color:"#8a8378"}}>Check Out</span><span className="font-semibold">: {fmtDate(booking.checkOut)}</span></div>
+              </div>
+
+              <table className="w-full text-sm border-collapse mb-3">
+                <thead>
+                  <tr>
+                    <th className="border px-2 py-1.5 text-left" style={{borderColor:"#999"}}>No</th>
+                    <th className="border px-2 py-1.5 text-left" style={{borderColor:"#999"}}>Uraian</th>
+                    <th className="border px-2 py-1.5 text-left" style={{borderColor:"#999"}}>Nomor</th>
+                    <th className="border px-2 py-1.5 text-left" style={{borderColor:"#999"}}>D/K</th>
+                    <th className="border px-2 py-1.5 text-right" style={{borderColor:"#999"}}>Jumlah</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="border px-2 py-2" style={{borderColor:"#999"}}>1</td>
+                    <td className="border px-2 py-2" style={{borderColor:"#999"}}>
+                      Tagihan kamar {room?.number}/ {booking.guestName}<br/>
+                      (Rp {fmtIDR(booking.rate).replace("Rp ","")},-/Malam x {nights})
+                    </td>
+                    <td className="border px-2 py-2" style={{borderColor:"#999"}}>{room?.number}</td>
+                    <td className="border px-2 py-2" style={{borderColor:"#999"}}>Debit</td>
+                    <td className="border px-2 py-2 text-right" style={{borderColor:"#999"}}>{fmtIDR(booking.rate * nights)}</td>
+                  </tr>
+                  {folioItems.map((it, i) => (
+                    <tr key={it.id}>
+                      <td className="border px-2 py-2" style={{borderColor:"#999"}}>{i+2}</td>
+                      <td className="border px-2 py-2" style={{borderColor:"#999"}}>{it.desc}</td>
+                      <td className="border px-2 py-2" style={{borderColor:"#999"}}>{it.ref}</td>
+                      <td className="border px-2 py-2" style={{borderColor:"#999"}}>{it.type}</td>
+                      <td className="border px-2 py-2 text-right" style={{borderColor:"#999"}}>{it.type==="Kredit" ? `(${fmtIDR(it.amount)})` : fmtIDR(it.amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="flex flex-col items-end gap-1 text-sm mb-6">
+                <div className="flex justify-between w-64"><span style={{color:"#8a8378"}}>Jumlah Folio</span><span className="font-semibold">{fmtIDR(booking.rate*nights + totalDebit)}</span></div>
+                <div className="flex justify-between w-64"><span style={{color:"#8a8378"}}>Pembayaran</span><span className="font-semibold">{fmtIDR(totalKredit)}</span></div>
+                <div className="flex justify-between w-64 pt-1 border-t font-bold" style={{borderColor:"#999", color: sisaTagihan>0 ? "#C62828" : branding.secondary}}>
+                  <span>Sisa Tagihan</span><span>{fmtIDR(sisaTagihan)}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 text-xs">
+                <div className="flex flex-col gap-3">
+                  <div><span className="font-bold">Property</span><br/>{branding.legalName}</div>
+                  <div><span className="font-bold">Petugas Hotel</span><br/>{actor}</div>
+                  <div><span className="font-bold">Dicetak</span> {fmtDate(todayISO())}</div>
+                </div>
+                <div className="flex flex-col gap-1 text-right">
+                  <span className="font-bold">Pembayaran</span>
+                  <span>{booking.paymentMethod === "Prepaid" ? `Prepaid (${booking.source})` : (booking.paymentMethod || "—")}</span>
+                  <span className="font-bold mt-2">Jumlah</span>
+                  <span className="text-base">{fmtIDR(booking.rate*nights + totalDebit)}</span>
+                </div>
+              </div>
+            </Card>
+
+            <div className="flex justify-end print:hidden">
+              <Button variant="ghost" onClick={()=>window.print && window.print()}>Print Invoice</Button>
+            </div>
+
+            {mode && booking.status==="Checked-in" && (
+              <Card className="p-4 print:hidden">
+                <p className="text-sm font-bold mb-2" style={{color:branding.charcoal}}>{mode==="charge" ? "Add charge (Debit)" : "Record payment (Kredit)"}</p>
+                <div className="flex gap-2">
+                  <TextInput className="flex-1" placeholder={mode==="charge"?"e.g. Restaurant, Laundry":"e.g. Cash, QRIS, Transfer"} value={form.desc} onChange={e=>setForm({...form,desc:e.target.value})} />
+                  <TextInput type="number" placeholder="Jumlah (Rp)" value={form.amount} onChange={e=>setForm({...form,amount:e.target.value})} className="w-40" />
+                  <Button onClick={submitForm}>Save</Button>
+                  <Button variant="ghost" onClick={()=>setMode(null)}>Cancel</Button>
+                </div>
+              </Card>
+            )}
+
+            {booking.status === "Checked-in" && (
+              <div className="flex gap-2 justify-end print:hidden">
+                <Button variant="ghost" onClick={()=>{setMode("charge"); setForm({desc:"",amount:""});}}>Add charge</Button>
+                <Button variant="secondary" onClick={()=>{setMode("payment"); setForm({desc:"",amount:""});}}>Record payment</Button>
+                <Button onClick={checkout}>Check-out & print bill</Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <Card className="p-10 flex items-center justify-center text-sm" style={{color:"#a39c8f"}}>Select a guest to view their folio.</Card>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Housekeeping -------------------------------- */
+
+const HK_COLUMNS = [
+  { code: "VD", label: "Dirty" },
+  { code: "CLEAN_IN_PROGRESS", label: "Cleaning" },
+  { code: "VC", label: "Clean / Ready" },
+  { code: "OOO", label: "Out of Order" },
+];
+
+function Housekeeping({ state, branding, onUpdateRoomStatus }) {
+  const byStatus = (code) => state.rooms.filter(r => r.status === code || (code==="CLEAN_IN_PROGRESS" && r.status==="CLEANING"));
+  const advance = (r) => {
+    const flow = { VD: "CLEANING", CLEANING: "VC" };
+    if (flow[r.status]) onUpdateRoomStatus(r.id, flow[r.status]);
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Housekeeping</h1>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {HK_COLUMNS.map(col => (
+          <Card key={col.code} className="p-3">
+            <p className="text-xs font-bold uppercase mb-2 px-1" style={{color:"#a39c8f"}}>{col.label} ({(col.code==="CLEAN_IN_PROGRESS"? state.rooms.filter(r=>r.status==="CLEANING"): byStatus(col.code)).length})</p>
+            <div className="flex flex-col gap-2">
+              {(col.code==="CLEAN_IN_PROGRESS"? state.rooms.filter(r=>r.status==="CLEANING"): byStatus(col.code)).map(r => (
+                <div key={r.id} className="p-3 rounded-xl border" style={{borderColor:"var(--beige)", background:"#fff"}}>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-sm" style={{color:branding.charcoal}}>Room {r.number}</span>
+                    <span className="text-[11px]" style={{color:"#a39c8f"}}>Fl.{r.floor}</span>
+                  </div>
+                  {(r.status === "VD" || r.status === "CLEANING") && (
+                    <button onClick={()=>advance(r)} className="mt-2 text-xs font-semibold flex items-center gap-1" style={{color:branding.secondary}}>
+                      <Check size={12}/> {r.status==="VD" ? "Start cleaning" : "Mark clean"}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Maintenance -------------------------------- */
+
+function Maintenance({ state, branding, updateState, actor }) {
+  const [showNew, setShowNew] = useState(false);
+  const [form, setForm] = useState({ roomId: "", description: "" });
+  const requests = state.maintenanceRequests || [];
+
+  const createRequest = () => {
+    if (!form.roomId || !form.description.trim()) return;
+    const req = { id: uid("mnt"), roomId: form.roomId, description: form.description.trim(), status: "Open", createdAt: new Date().toISOString() };
+    updateState(s => {
+      const rooms = s.rooms.map(r => r.id===form.roomId ? { ...r, status: "OOO" } : r);
+      const maintenanceRequests = [req, ...(s.maintenanceRequests || [])];
+      return logAction({ ...s, rooms, maintenanceRequests }, actor, "Created maintenance request", `Room ${rooms.find(r=>r.id===form.roomId)?.number}: ${req.description}`);
+    });
+    setForm({ roomId: "", description: "" });
+    setShowNew(false);
+  };
+
+  const resolveRequest = (req) => {
+    updateState(s => {
+      const rooms = s.rooms.map(r => r.id===req.roomId ? { ...r, status: "VD" } : r);
+      const maintenanceRequests = (s.maintenanceRequests || []).map(m => m.id===req.id ? { ...m, status: "Resolved" } : m);
+      return logAction({ ...s, rooms, maintenanceRequests }, actor, "Resolved maintenance request", `Room ${rooms.find(r=>r.id===req.roomId)?.number}`);
+    });
+  };
+
+  const openRequests = requests.filter(r => r.status === "Open");
+  const resolvedRequests = requests.filter(r => r.status === "Resolved");
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Maintenance</h1>
+        <Button onClick={()=>setShowNew(true)}><Plus size={16}/> New Request</Button>
+      </div>
+
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>Open requests ({openRequests.length})</p>
+        <div className="flex flex-col gap-2">
+          {openRequests.map(req => {
+            const room = state.rooms.find(r=>r.id===req.roomId);
+            return (
+              <div key={req.id} className="flex items-start justify-between p-3 rounded-xl border" style={{borderColor:"var(--beige)"}}>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-sm" style={{color:branding.charcoal}}>Room {room?.number}</span>
+                    <StatusPill code="OOO" statuses={state.roomStatuses} />
+                  </div>
+                  <p className="text-sm mt-1" style={{color:"#8a8378"}}>Keterangan: {req.description}</p>
+                  <p className="text-xs mt-0.5" style={{color:"#a39c8f"}}>{new Date(req.createdAt).toLocaleString("id-ID")}</p>
+                </div>
+                <Button variant="secondary" className="!text-xs !px-3 !py-1.5" onClick={()=>resolveRequest(req)}>Mark repaired → Dirty</Button>
+              </div>
+            );
+          })}
+          {openRequests.length===0 && <p className="text-sm" style={{color:"#a39c8f"}}>Tidak ada kerusakan yang sedang dilaporkan.</p>}
+        </div>
+      </Card>
+
+      {resolvedRequests.length > 0 && (
+        <Card className="p-5">
+          <p className="font-bold mb-3" style={{color:branding.charcoal}}>Riwayat selesai</p>
+          <div className="flex flex-col divide-y" style={{borderColor:"var(--beige)"}}>
+            {resolvedRequests.slice(0,10).map(req => {
+              const room = state.rooms.find(r=>r.id===req.roomId);
+              return (
+                <div key={req.id} className="py-2 text-sm flex justify-between">
+                  <span>Room {room?.number} — {req.description}</span>
+                  <span className="text-xs" style={{color:"#a39c8f"}}>{new Date(req.createdAt).toLocaleDateString("id-ID")}</span>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {showNew && (
+        <Modal title="New Maintenance Request" onClose={()=>setShowNew(false)}>
+          <div className="flex flex-col gap-3">
+            <Field label="Room">
+              <Select value={form.roomId} onChange={e=>setForm({...form,roomId:e.target.value})}>
+                <option value="">Pilih kamar</option>
+                {state.rooms.filter(r=>r.status!=="OOO").sort((a,b)=>a.number.localeCompare(b.number)).map(r=><option key={r.id} value={r.id}>{r.number}</option>)}
+              </Select>
+            </Field>
+            <Field label="Keterangan kerusakan">
+              <textarea
+                value={form.description}
+                onChange={e=>setForm({...form,description:e.target.value})}
+                placeholder="Jelaskan kerusakannya, misal: AC bocor, kunci pintu rusak, dll"
+                className="px-3 py-2 rounded-lg border text-sm outline-none min-h-[90px]"
+                style={{ borderColor: "var(--beige)" }}
+              />
+            </Field>
+            <Button onClick={createRequest}>Report & mark room Out of Order</Button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------- Room Summary (shift handover) -------------------------------- */
+
+function isReddoorzSource(source) {
+  return source !== "Walk-in";
+}
+
+function RoomSummary({ state, branding, updateState, isMaster }) {
+  const [date, setDate] = useState(todayISO());
+  const [editMode, setEditMode] = useState(false);
+  const report = state.shiftReports?.[date] || {
+    shift1: { time: "", name: "" }, shift2: { time: "", name: "" }, shift3: { time: "", name: "" },
+    amenities: { airMineral: "", sendal: "", dentalKit: "", sabun: "", sampo: "" },
+    biaya: Array.from({ length: 10 }, () => ({ desc: "", amount: 0 })),
+    setorBank: 0,
+    rowOverrides: {},
+  };
+  // migrate old string-only shift format
+  const shift1 = typeof report.shift1 === "string" ? { time: report.shift1, name: "" } : report.shift1;
+  const shift2 = typeof report.shift2 === "string" ? { time: report.shift2, name: "" } : report.shift2;
+  const shift3 = typeof report.shift3 === "string" ? { time: report.shift3, name: "" } : report.shift3;
+  const rowOverrides = report.rowOverrides || {};
+
+  const saveReport = (next) => {
+    updateState(s => ({ ...s, shiftReports: { ...(s.shiftReports || {}), [date]: next } }));
+  };
+  const setOverride = (bookingId, field, value) => {
+    const next = { ...report, shift1, shift2, shift3, rowOverrides: { ...rowOverrides, [bookingId]: { ...rowOverrides[bookingId], [field]: value } } };
+    saveReport(next);
+  };
+
+  const rows = state.bookings.filter(b => {
+    const d = b.checkInTime ? b.checkInTime.slice(0,10) : (b.status === "Checked-in" || b.status === "Checked-out" ? b.checkIn : null);
+    return d === date;
+  });
+
+  const enriched = rows.map(b => {
+    const room = state.rooms.find(r => r.id === b.roomId);
+    const nights = Math.max(1, Math.round((new Date(b.checkOut) - new Date(b.checkIn)) / 86400000));
+    const amount = b.rate * nights;
+    const isRD = isReddoorzSource(b.source);
+    const rawMethod = b.paymentMethod || (b.paymentStatus === "Prepaid" ? "Prepaid" : "Cash");
+    const method = rawMethod === "Prepaid" ? "Prepaid" : rawMethod === "Cash" ? "Cash" : "Card";
+    const autoTime = b.checkInTime ? new Date(b.checkInTime).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) : "—";
+    const autoKeterangan = nights > 1
+      ? `${new Date(b.checkIn).getDate()}/${new Date(b.checkOut).getDate()}`
+      : (b.notes || "");
+    const ov = rowOverrides[b.id] || {};
+    return {
+      ...b, room, nights,
+      autoTime, autoKeterangan, autoIsRD: isRD, autoMethod: method, autoAmount: amount,
+      displayName: ov.guestName ?? b.guestName,
+      displayRoom: ov.roomNumber ?? room?.number,
+      displayKeterangan: ov.keterangan ?? autoKeterangan,
+      displayTime: ov.time ?? autoTime,
+      displayIsRD: ov.isRD !== undefined ? ov.isRD : isRD,
+      displayMethod: ov.method ?? method,
+      displayAmount: ov.amount !== undefined ? Number(ov.amount) : amount,
+    };
+  });
+
+  const sum = (pred) => enriched.filter(pred).reduce((s, r) => s + r.displayAmount, 0);
+
+  const cashWalkIn = sum(r => !r.displayIsRD && r.displayMethod === "Cash");
+  const cardWalkIn = sum(r => !r.displayIsRD && r.displayMethod === "Card");
+  const totalWalkIn = cashWalkIn + cardWalkIn;
+
+  const cashReddoorz = sum(r => r.displayIsRD && r.displayMethod === "Cash");
+  const cardReddoorz = sum(r => r.displayIsRD && r.displayMethod === "Card");
+  const prepaidReddoorz = sum(r => r.displayIsRD && r.displayMethod === "Prepaid");
+  const totalReddoorz = cashReddoorz + cardReddoorz + prepaidReddoorz;
+
+  const totalOmset = totalWalkIn + totalReddoorz;
+  const totalBiaya = report.biaya.reduce((s,b)=> s + (Number(b.amount)||0), 0);
+  const occupiedCount = state.rooms.filter(r => r.status === "OCC").length;
+
+  const Line = ({ label, value, bold }) => (
+    <div className="flex justify-between text-sm py-0.5">
+      <span style={{ color: "#8a8378" }}>{label}</span>
+      <span className={bold ? "font-extrabold" : "font-semibold"} style={{ color: branding.charcoal }}>{fmtIDR(value)}</span>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between flex-wrap gap-3 print:hidden">
+        <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Room Summary</h1>
+        <div className="flex items-center gap-2">
+          <TextInput type="date" value={date} onChange={(e)=>setDate(e.target.value)} />
+          {isMaster && (
+            <Button variant={editMode ? "secondary" : "ghost"} onClick={()=>setEditMode(m=>!m)}>
+              <Pencil size={14}/> {editMode ? "Selesai edit" : "Edit laporan"}
+            </Button>
+          )}
+          <Button variant="ghost" onClick={()=>window.print && window.print()}>Print</Button>
+        </div>
+      </div>
+      <p className="text-sm print:hidden" style={{ color: "#8a8378" }}>
+        Terisi otomatis dari setiap tamu yang di-check-in pada tanggal ini. Bandingkan dengan kas fisik sebelum serah-terima shift.
+        {isMaster && !editMode && " Master bisa menyalakan mode edit untuk mengoreksi nama/kamar/keterangan langsung di laporan ini."}
+      </p>
+
+      {/* Printable sheet — mirrors the paper Room Summary form */}
+      <div id="room-summary-print" className="bg-white p-6 rounded-2xl border" style={{ borderColor: "var(--beige)" }}>
+        <h2 className="text-center font-extrabold text-lg mb-4" style={{ color: branding.charcoal }}>ROOM SUMMARY</h2>
+
+        <div className="flex flex-col gap-1 text-sm mb-4">
+          <div className="flex gap-2"><span className="font-bold w-16">DATE</span>: <span>{fmtDate(date)}</span></div>
+          <div className="flex gap-2 items-center flex-wrap">
+            <span className="font-bold w-16">SIFT 1</span>:
+            <TextInput value={shift1.time} onChange={e=>saveReport({...report, shift1:{...shift1,time:e.target.value}, shift2, shift3})} placeholder="TIME" className="!py-1 !px-2 w-32 print:hidden" />
+            <TextInput value={shift1.name} onChange={e=>saveReport({...report, shift1:{...shift1,name:e.target.value}, shift2, shift3})} placeholder="Nama Receptionist" className="!py-1 !px-2 w-44 print:hidden" />
+            <span className="hidden print:inline">{shift1.time} — {shift1.name}</span>
+          </div>
+          <div className="flex gap-2 items-center flex-wrap">
+            <span className="font-bold w-16">SIFT 2</span>:
+            <TextInput value={shift2.time} onChange={e=>saveReport({...report, shift1, shift2:{...shift2,time:e.target.value}, shift3})} placeholder="TIME" className="!py-1 !px-2 w-32 print:hidden" />
+            <TextInput value={shift2.name} onChange={e=>saveReport({...report, shift1, shift2:{...shift2,name:e.target.value}, shift3})} placeholder="Nama Receptionist" className="!py-1 !px-2 w-44 print:hidden" />
+            <span className="hidden print:inline">{shift2.time} — {shift2.name}</span>
+          </div>
+          <div className="flex gap-2 items-center flex-wrap">
+            <span className="font-bold w-16">SIFT 3</span>:
+            <TextInput value={shift3.time} onChange={e=>saveReport({...report, shift1, shift2, shift3:{...shift3,time:e.target.value}})} placeholder="TIME" className="!py-1 !px-2 w-32 print:hidden" />
+            <TextInput value={shift3.name} onChange={e=>saveReport({...report, shift1, shift2, shift3:{...shift3,name:e.target.value}})} placeholder="Nama Receptionist" className="!py-1 !px-2 w-44 print:hidden" />
+            <span className="hidden print:inline">{shift3.time} — {shift3.name}</span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs border-collapse" style={{ minWidth: 900 }}>
+            <thead>
+              <tr>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>TIME</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>DAYS</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>NAME</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>ROOM</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>RD/IW</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}} colSpan={2}>WALK IN</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}} colSpan={3}>REDDOORZ</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>KETERANGAN</th>
+              </tr>
+              <tr>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}></th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}></th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}></th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}></th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}></th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>CASH</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>CARD</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>CASH</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>CARD</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}>PREPAID</th>
+                <th className="border px-2 py-1" style={{borderColor:"#999"}}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {enriched.map((r) => {
+                const payKey = `${r.displayIsRD ? "RD" : "IW"}-${r.displayMethod}`;
+                const payOptions = [
+                  { key: "IW-Cash", label: "IW · Cash", isRD: false, method: "Cash" },
+                  { key: "IW-Card", label: "IW · Card", isRD: false, method: "Card" },
+                  { key: "RD-Cash", label: "RD · Cash", isRD: true, method: "Cash" },
+                  { key: "RD-Card", label: "RD · Card", isRD: true, method: "Card" },
+                  { key: "RD-Prepaid", label: "RD · Prepaid", isRD: true, method: "Prepaid" },
+                ];
+                const setPay = (key) => {
+                  const opt = payOptions.find(o=>o.key===key);
+                  const next = { ...report, shift1, shift2, shift3, rowOverrides: { ...rowOverrides, [r.id]: { ...rowOverrides[r.id], isRD: opt.isRD, method: opt.method } } };
+                  saveReport(next);
+                };
+                return (
+                <tr key={r.id}>
+                  <td className="border px-2 py-1.5" style={{borderColor:"#999"}}>
+                    {editMode ? <TextInput value={r.displayTime} onChange={e=>setOverride(r.id,"time",e.target.value)} className="!py-0.5 !px-1 !text-xs w-16" /> : r.displayTime}
+                  </td>
+                  <td className="border px-2 py-1.5" style={{borderColor:"#999"}}>{r.nights}</td>
+                  <td className="border px-2 py-1.5 font-semibold" style={{borderColor:"#999"}}>
+                    {editMode ? <TextInput value={r.displayName} onChange={e=>setOverride(r.id,"guestName",e.target.value)} className="!py-0.5 !px-1 !text-xs w-full" /> : r.displayName}
+                  </td>
+                  <td className="border px-2 py-1.5" style={{borderColor:"#999"}}>
+                    {editMode ? <TextInput value={r.displayRoom||""} onChange={e=>setOverride(r.id,"roomNumber",e.target.value)} className="!py-0.5 !px-1 !text-xs w-16" /> : r.displayRoom}
+                  </td>
+                  <td className="border px-2 py-1.5 text-center" style={{borderColor:"#999"}}>
+                    {editMode ? (
+                      <select value={payKey} onChange={e=>setPay(e.target.value)} className="text-xs border rounded px-1 py-0.5" style={{borderColor:"var(--beige)"}}>
+                        {payOptions.map(o=><option key={o.key} value={o.key}>{o.label}</option>)}
+                      </select>
+                    ) : (r.displayIsRD ? "RD" : "IW")}
+                  </td>
+                  {payOptions.slice(0,2).map(o => (
+                    <td key={o.key} className="border px-2 py-1.5" style={{borderColor:"#999"}}>
+                      {payKey===o.key ? (editMode ? <TextInput type="number" value={r.displayAmount} onChange={e=>setOverride(r.id,"amount",e.target.value)} className="!py-0.5 !px-1 !text-xs w-24" /> : fmtIDR(r.displayAmount)) : ""}
+                    </td>
+                  ))}
+                  {payOptions.slice(2).map(o => (
+                    <td key={o.key} className="border px-2 py-1.5" style={{borderColor:"#999"}}>
+                      {payKey===o.key ? (editMode ? <TextInput type="number" value={r.displayAmount} onChange={e=>setOverride(r.id,"amount",e.target.value)} className="!py-0.5 !px-1 !text-xs w-24" /> : fmtIDR(r.displayAmount)) : ""}
+                    </td>
+                  ))}
+                  <td className="border px-2 py-1.5" style={{borderColor:"#999", color:"#a39c8f"}}>
+                    <div className="flex items-center gap-1">
+                      {editMode ? <TextInput value={r.displayKeterangan||""} onChange={e=>setOverride(r.id,"keterangan",e.target.value)} className="!py-0.5 !px-1 !text-xs w-16" /> : r.displayKeterangan}
+                      {editMode && rowOverrides[r.id] && (
+                        <button title="Reset ke data otomatis" onClick={()=>{
+                          const { [r.id]: _drop, ...rest } = rowOverrides;
+                          saveReport({ ...report, shift1, shift2, shift3, rowOverrides: rest });
+                        }} className="p-0.5"><X size={11} style={{color:"#C62828"}}/></button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+                );
+              })}
+              {Array.from({ length: Math.max(0, 12 - enriched.length) }).map((_,i)=>(
+                <tr key={"blank"+i}>{Array.from({length:11}).map((__,j)=><td key={j} className="border px-2 py-2.5" style={{borderColor:"#999"}}></td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 mt-5 text-sm">
+          <div className="flex flex-col gap-2">
+            <div className="flex gap-2 items-center">
+              <span className="font-bold w-20">ROOM</span>: <TextInput type="number" className="!py-1 !px-2 flex-1" value={report.roomCount ?? occupiedCount} onChange={e=>saveReport({...report, shift1, shift2, shift3, roomCount: e.target.value})} />
+              {report.roomCount !== undefined && report.roomCount !== "" && Number(report.roomCount) !== occupiedCount && (
+                <button title={`Reset ke jumlah occupied otomatis (${occupiedCount})`} onClick={()=>{ const { roomCount, ...rest } = report; saveReport({...rest, shift1, shift2, shift3}); }} className="p-0.5"><X size={12} style={{color:"#C62828"}}/></button>
+              )}
+            </div>
+            <div className="flex gap-2 items-center"><span className="font-bold w-20">CARD</span>: <TextInput className="!py-1 !px-2 flex-1" value={report.cardCount ?? ""} onChange={e=>saveReport({...report, shift1, shift2, shift3, cardCount: e.target.value})} placeholder="jumlah kartu akses" /></div>
+            <p className="font-bold mt-2">AMENITIES</p>
+            {[["airMineral","AIR MINERAL"],["sendal","SENDAL"],["dentalKit","DENTAL KIT"],["sabun","SABUN"],["sampo","SAMPO"]].map(([k,label])=>(
+              <div key={k} className="flex gap-2 items-center pl-3">
+                <span className="w-24 text-xs font-semibold">{label}</span>:
+                <TextInput className="!py-1 !px-2 flex-1" value={report.amenities[k]} onChange={e=>saveReport({...report, amenities:{...report.amenities,[k]:e.target.value}})} />
+              </div>
+            ))}
+            <p className="font-bold mt-3">WALK IN</p>
+            <Line label="Cash Walk In" value={cashWalkIn} />
+            <Line label="Card Walk In" value={cardWalkIn} />
+            <Line label="Total Walk In" value={totalWalkIn} bold />
+            <p className="font-bold mt-3">REDDOORZ</p>
+            <Line label="Cash RedDoorz" value={cashReddoorz} />
+            <Line label="Card RedDoorz" value={cardReddoorz} />
+            <Line label="Prepaid RedDoorz" value={prepaidReddoorz} />
+            <Line label="Total RedDoorz" value={totalReddoorz} bold />
+            <div className="border-t pt-1 mt-1" style={{borderColor:"#999"}}><Line label="TOTAL OMSET" value={totalOmset} bold /></div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <p className="font-bold">BIAYA</p>
+            {report.biaya.map((b,i)=>(
+              <div key={i} className="flex gap-2 items-center">
+                <span className="w-4 text-xs">{i+1}.</span>
+                <TextInput className="!py-1 !px-2 flex-1" placeholder="uraian" value={b.desc} onChange={e=>{
+                  const biaya=[...report.biaya]; biaya[i]={...biaya[i],desc:e.target.value}; saveReport({...report,biaya});
+                }} />
+                <span className="text-xs">Rp</span>
+                <TextInput type="number" className="!py-1 !px-2 w-28" value={b.amount||""} onChange={e=>{
+                  const biaya=[...report.biaya]; biaya[i]={...biaya[i],amount:Number(e.target.value)}; saveReport({...report,biaya});
+                }} />
+              </div>
+            ))}
+            <div className="border-t pt-1 mt-1" style={{borderColor:"#999"}}><Line label="TOTAL BIAYA" value={totalBiaya} bold /></div>
+
+            <div className="mt-4 p-3 rounded-lg" style={{background:"#FBF9F5"}}>
+              <Line label="Cash Walk In" value={cashWalkIn} />
+              <Line label="Cash RedDoorz" value={cashReddoorz} />
+              <Line label="Biaya" value={-totalBiaya} />
+              <div className="flex gap-2 items-center mt-1">
+                <span className="text-sm flex-1" style={{color:"#8a8378"}}>Setor Bank</span>
+                <span className="text-xs">Rp</span>
+                <TextInput type="number" className="!py-1 !px-2 w-32" value={report.setorBank||""} onChange={e=>saveReport({...report,setorBank:Number(e.target.value)})} />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 mt-8 text-xs text-center">
+          <div>
+            <p className="mb-10">Petugas Hotel</p>
+            <p className="font-bold border-t pt-1" style={{borderColor:"#999"}}>Front Office</p>
+          </div>
+          <div>
+            <p>Property: {branding.legalName}</p>
+            <p>Dicetak: {fmtDate(todayISO())}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------- Finance -------------------------------- */
+
+function Finance({ state, branding }) {
+  const [from, setFrom] = useState(addDays(todayISO(), -6));
+  const [to, setTo] = useState(todayISO());
+
+  const inRange = state.bookings.filter(b => b.checkInTime && b.checkInTime.slice(0,10) >= from && b.checkInTime.slice(0,10) <= to);
+  const checkedOut = inRange.filter(b => b.status === "Checked-out");
+
+  const revenueByMethod = { Cash: 0, Card: 0, Prepaid: 0 };
+  let totalCharges = 0, totalPayments = 0, outstanding = 0;
+
+  inRange.forEach(b => {
+    const nights = Math.max(1, Math.round((new Date(b.checkOut)-new Date(b.checkIn))/86400000));
+    const roomCharge = b.rate * nights;
+    const extraDebit = (b.folioItems||[]).filter(i=>i.type==="Debit").reduce((s,i)=>s+i.amount,0);
+    const kredit = (b.folioItems||[]).filter(i=>i.type==="Kredit").reduce((s,i)=>s+i.amount,0);
+    const rawMethod = b.paymentMethod || (b.paymentStatus==="Prepaid" ? "Prepaid" : "Cash");
+    const method = rawMethod === "Prepaid" ? "Prepaid" : rawMethod === "Cash" ? "Cash" : "Card";
+    revenueByMethod[method] = (revenueByMethod[method]||0) + roomCharge;
+    totalCharges += roomCharge + extraDebit;
+    totalPayments += kredit;
+    outstanding += (roomCharge + extraDebit) - kredit - (method === "Prepaid" ? roomCharge : 0);
+  });
+
+  const totalRevenue = totalCharges;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Finance</h1>
+      <div className="flex items-center gap-2">
+        <TextInput type="date" value={from} onChange={e=>setFrom(e.target.value)} />
+        <span style={{color:"#a39c8f"}}>–</span>
+        <TextInput type="date" value={to} onChange={e=>setTo(e.target.value)} />
+      </div>
+
+      <div className="flex flex-wrap gap-4">
+        <MetricCard icon={TrendingUp} label="Total Revenue" accent={branding.primaryDark}>
+          <p className="text-2xl font-extrabold" style={{color:branding.charcoal}}>{fmtIDR(totalRevenue)}</p>
+          <p className="text-xs mt-1" style={{color:"#a39c8f"}}>{inRange.length} folio in this period</p>
+        </MetricCard>
+        <MetricCard icon={Receipt} label="Revenue by Method" accent={branding.secondary}>
+          <div className="flex flex-col gap-1 text-sm">
+            <div className="flex justify-between"><span style={{color:"#a39c8f"}}>Cash</span><span className="font-semibold">{fmtIDR(revenueByMethod.Cash)}</span></div>
+            <div className="flex justify-between"><span style={{color:"#a39c8f"}}>Card</span><span className="font-semibold">{fmtIDR(revenueByMethod.Card)}</span></div>
+            <div className="flex justify-between"><span style={{color:"#a39c8f"}}>Prepaid (OTA)</span><span className="font-semibold">{fmtIDR(revenueByMethod.Prepaid)}</span></div>
+          </div>
+        </MetricCard>
+        <MetricCard icon={AlertTriangle} label="Outstanding Balance" accent="#C62828">
+          <p className="text-2xl font-extrabold" style={{color: outstanding>0 ? "#C62828" : branding.secondary}}>{fmtIDR(Math.max(0,outstanding))}</p>
+          <p className="text-xs mt-1" style={{color:"#a39c8f"}}>Belum terbayar penuh di periode ini</p>
+        </MetricCard>
+      </div>
+
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr style={{background:"var(--beige)"}}>
+            {["Booking ID","Guest","Room","Check-in","Check-out","Method","Status","Amount"].map(h=>(
+              <th key={h} className="text-left px-4 py-3 text-[11px] font-bold uppercase" style={{color:"#8a8378"}}>{h}</th>
+            ))}
+          </tr></thead>
+          <tbody>
+            {inRange.map((b,i) => {
+              const room = state.rooms.find(r=>r.id===b.roomId);
+              const nights = Math.max(1, Math.round((new Date(b.checkOut)-new Date(b.checkIn))/86400000));
+              return (
+                <tr key={b.id} className="border-t" style={{borderColor:"var(--beige)", background: i%2? "#FBF9F5":"#fff"}}>
+                  <td className="px-4 py-3 font-semibold">{b.bid}</td>
+                  <td className="px-4 py-3">{b.guestName}</td>
+                  <td className="px-4 py-3">{room?.number}</td>
+                  <td className="px-4 py-3">{fmtDate(b.checkIn)}</td>
+                  <td className="px-4 py-3">{b.checkOutTime ? new Date(b.checkOutTime).toLocaleDateString("id-ID") : "—"}</td>
+                  <td className="px-4 py-3">{b.paymentMethod || b.paymentStatus}</td>
+                  <td className="px-4 py-3">{b.status}</td>
+                  <td className="px-4 py-3 font-semibold">{fmtIDR(b.rate*nights)}</td>
+                </tr>
+              );
+            })}
+            {inRange.length===0 && <tr><td colSpan={8} className="px-4 py-8 text-center" style={{color:"#a39c8f"}}>No transactions in this period.</td></tr>}
+          </tbody>
+        </table>
+      </Card>
+    </div>
+  );
+}
+
+/* -------------------------------- Master Settings -------------------------------- */
+
+function MasterSettings({ state, branding, updateState }) {
+  const [tab, setTab] = useState("branding");
+  const tabs = [
+    { key: "branding", label: "Hotel Branding", icon: Palette },
+    { key: "rooms", label: "Rooms & Types", icon: BedDouble },
+    { key: "roles", label: "Roles & Permissions", icon: ShieldCheck },
+    { key: "people", label: "Departments & Employees", icon: Users },
+    { key: "audit", label: "Audit Log", icon: ListChecks },
+  ];
+
+  return (
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Master Settings</h1>
+      <div className="flex gap-2 flex-wrap">
+        {tabs.map(t => {
+          const Icon = t.icon;
+          return (
+            <button key={t.key} onClick={()=>setTab(t.key)} className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold"
+              style={{ background: tab===t.key ? branding.primary : "var(--beige)", color: tab===t.key ? "#fff" : branding.charcoal }}>
+              <Icon size={15}/> {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "branding" && <BrandingTab state={state} branding={branding} updateState={updateState} />}
+      {tab === "rooms" && <RoomsTab state={state} branding={branding} updateState={updateState} />}
+      {tab === "roles" && <RolesTab state={state} branding={branding} updateState={updateState} />}
+      {tab === "people" && <PeopleTab state={state} branding={branding} updateState={updateState} />}
+      {tab === "audit" && <AuditTab state={state} branding={branding} />}
+    </div>
+  );
+}
+
+function BrandingTab({ state, branding, updateState }) {
+  const [form, setForm] = useState(branding);
+  useEffect(()=>setForm(branding), [branding]);
+  const save = () => updateState(s => logAction({...s, branding: form}, "Master", "Updated hotel branding", ""));
+  const colorFields = [
+    ["primary","Primary Accent (Orange)"],["primaryDark","Primary Dark"],
+    ["secondary","Secondary Accent (Green)"],["secondaryLight","Secondary Light"],
+    ["cream","Warm Neutral / Cream"],["beige","Warm Beige"],
+  ];
+  return (
+    <Card className="p-6 flex flex-col gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <Field label="Property display name"><TextInput value={form.hotelName} onChange={e=>setForm({...form,hotelName:e.target.value})}/></Field>
+        <Field label="Legal name"><TextInput value={form.legalName} onChange={e=>setForm({...form,legalName:e.target.value})}/></Field>
+        <Field label="Address"><TextInput value={form.address} onChange={e=>setForm({...form,address:e.target.value})}/></Field>
+        <Field label="Logo initials (navbar mark)"><TextInput value={form.logoText} maxLength={3} onChange={e=>setForm({...form,logoText:e.target.value.toUpperCase()})}/></Field>
+      </div>
+      <div>
+        <p className="text-sm font-bold mb-3" style={{color:branding.charcoal}}>Color palette</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {colorFields.map(([key,label]) => (
+            <Field key={key} label={label}>
+              <div className="flex items-center gap-2">
+                <input type="color" value={form[key]} onChange={e=>setForm({...form,[key]:e.target.value})} className="w-9 h-9 rounded cursor-pointer border" style={{borderColor:"var(--beige)"}}/>
+                <TextInput value={form[key]} onChange={e=>setForm({...form,[key]:e.target.value})} />
+              </div>
+            </Field>
+          ))}
+        </div>
+      </div>
+      <div>
+        <p className="text-sm font-bold mb-3" style={{color:branding.charcoal}}>Logo & asset management</p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {["Primary Logo","Mobile Icon","Letterhead Logo","Stamp & Signature"].map(label=>(
+            <div key={label} className="border-2 border-dashed rounded-xl p-4 flex flex-col items-center gap-2 text-center" style={{borderColor:"var(--beige)"}}>
+              <ImageIcon size={20} style={{color:"#a39c8f"}}/>
+              <span className="text-xs" style={{color:"#8a8378"}}>{label}</span>
+              <Button variant="ghost" className="!text-xs !px-2 !py-1">Upload</Button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex justify-end"><Button onClick={save}>Save branding</Button></div>
+    </Card>
+  );
+}
+
+function RoomsTab({ state, branding, updateState }) {
+  const [editingRoom, setEditingRoom] = useState(null);
+  const [showTypeModal, setShowTypeModal] = useState(false);
+
+  const saveRoom = (room) => {
+    updateState(s => {
+      const exists = s.rooms.some(r=>r.id===room.id);
+      const rooms = exists ? s.rooms.map(r=>r.id===room.id?room:r) : [...s.rooms, {...room, id: uid("rm")}];
+      return logAction({...s, rooms}, "Master", exists?"Edited room":"Created room", room.number);
+    });
+    setEditingRoom(null);
+  };
+  const deleteRoom = (id) => updateState(s => logAction({...s, rooms: s.rooms.filter(r=>r.id!==id)}, "Master", "Deleted room", id));
+  const saveType = (t) => {
+    updateState(s => {
+      const exists = s.roomTypes.some(x=>x.id===t.id);
+      const roomTypes = exists ? s.roomTypes.map(x=>x.id===t.id?t:x) : [...s.roomTypes, {...t, id: uid("rt")}];
+      return logAction({...s, roomTypes}, "Master", exists?"Edited room type":"Created room type", t.name);
+    });
+  };
+  const deleteType = (t) => {
+    const inUse = state.rooms.some(r => r.typeId === t.id);
+    if (inUse) { alert("Tidak bisa menghapus tipe kamar yang masih dipakai kamar. Ubah tipe kamar itu dulu."); return; }
+    updateState(s => logAction({...s, roomTypes: s.roomTypes.filter(x=>x.id!==t.id)}, "Master", "Deleted room type", t.name));
+  };
+  const [newStatus, setNewStatus] = useState({ code:"", label:"", bg:"#F5F0EB", fg:"#212121" });
+  const addStatus = () => {
+    if (!newStatus.code.trim()) return;
+    updateState(s => logAction({...s, roomStatuses:[...s.roomStatuses, {...newStatus, code:newStatus.code.trim().toUpperCase()}]}, "Master", "Created room status", newStatus.code));
+    setNewStatus({ code:"", label:"", bg:"#F5F0EB", fg:"#212121" });
+  };
+  const deleteStatus = (code) => updateState(s => logAction({...s, roomStatuses: s.roomStatuses.filter(x=>x.code!==code)}, "Master", "Deleted room status", code));
+
+  return (
+    <div className="flex flex-col gap-5">
+      <Card className="p-5">
+        <div className="flex items-center justify-between mb-3">
+          <p className="font-bold" style={{color:branding.charcoal}}>Room Types</p>
+          <Button variant="ghost" onClick={()=>setShowTypeModal(true)}><Plus size={14}/> Add type</Button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {state.roomTypes.map(t => (
+            <div key={t.id} className="p-3 rounded-xl border flex items-center justify-between" style={{borderColor:"var(--beige)"}}>
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full" style={{background:t.color}}/>
+                <div>
+                  <p className="text-sm font-bold" style={{color:branding.charcoal}}>{t.name}</p>
+                  <p className="text-xs" style={{color:"#a39c8f"}}>{fmtIDR(t.baseRate)} · max {t.maxAdult}A {t.maxChild}C</p>
+                </div>
+              </div>
+              <button onClick={()=>deleteType(t)} className="p-1.5 rounded hover:bg-black/5"><Trash2 size={14}/></button>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>Room Status</p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+          {state.roomStatuses.map(s => (
+            <div key={s.code} className="p-3 rounded-xl border flex items-center justify-between" style={{borderColor:"var(--beige)"}}>
+              <div>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold" style={{background:s.bg, color:s.fg}}>{s.code}</span>
+                <p className="text-xs mt-1" style={{color:"#8a8378"}}>{s.label}</p>
+              </div>
+              <button onClick={()=>deleteStatus(s.code)} className="p-1 rounded hover:bg-black/5"><Trash2 size={13}/></button>
+            </div>
+          ))}
+        </div>
+        <div className="flex items-end gap-2 flex-wrap">
+          <Field label="Code"><TextInput value={newStatus.code} onChange={e=>setNewStatus({...newStatus,code:e.target.value})} placeholder="e.g. HU" className="w-24" /></Field>
+          <Field label="Label"><TextInput value={newStatus.label} onChange={e=>setNewStatus({...newStatus,label:e.target.value})} placeholder="e.g. House Use" className="w-44" /></Field>
+          <Field label="Badge color"><input type="color" value={newStatus.bg} onChange={e=>setNewStatus({...newStatus,bg:e.target.value})} className="w-10 h-9 rounded border" /></Field>
+          <Field label="Text color"><input type="color" value={newStatus.fg} onChange={e=>setNewStatus({...newStatus,fg:e.target.value})} className="w-10 h-9 rounded border" /></Field>
+          <Button variant="ghost" onClick={addStatus}><Plus size={14}/> Add status</Button>
+        </div>
+      </Card>
+
+      <Card className="p-5">
+        <div className="flex items-center justify-between mb-3">
+          <p className="font-bold" style={{color:branding.charcoal}}>Rooms ({state.rooms.length})</p>
+          <Button variant="ghost" onClick={()=>setEditingRoom({ id: uid("tmp"), number:"", floor:1, typeId: state.roomTypes[0]?.id, status: state.roomStatuses[0]?.code || "VC" })}><Plus size={14}/> Add room</Button>
+        </div>
+        <table className="w-full text-sm">
+          <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5">Number</th><th>Floor</th><th>Type</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            {state.rooms.sort((a,b)=>a.number.localeCompare(b.number)).map(r=>{
+              const t = state.roomTypes.find(x=>x.id===r.typeId);
+              return (
+                <tr key={r.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                  <td className="py-2 font-semibold">{r.number}</td>
+                  <td>{r.floor}</td>
+                  <td>{t?.name}</td>
+                  <td><StatusPill code={r.status} statuses={state.roomStatuses}/></td>
+                  <td className="text-right">
+                    <button onClick={()=>setEditingRoom(r)} className="p-1.5 rounded hover:bg-black/5"><Pencil size={14}/></button>
+                    <button onClick={()=>deleteRoom(r.id)} className="p-1.5 rounded hover:bg-black/5"><Trash2 size={14}/></button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </Card>
+
+      {editingRoom && (
+        <Modal title={editingRoom.number ? `Edit Room ${editingRoom.number}` : "Add Room"} onClose={()=>setEditingRoom(null)}>
+          <div className="flex flex-col gap-3">
+            <Field label="Room number"><TextInput value={editingRoom.number} onChange={e=>setEditingRoom({...editingRoom,number:e.target.value})}/></Field>
+            <Field label="Floor"><TextInput type="number" value={editingRoom.floor} onChange={e=>setEditingRoom({...editingRoom,floor:Number(e.target.value)})}/></Field>
+            <Field label="Room type">
+              <Select value={editingRoom.typeId} onChange={e=>setEditingRoom({...editingRoom,typeId:e.target.value})}>
+                {state.roomTypes.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Status">
+              <Select value={editingRoom.status} onChange={e=>setEditingRoom({...editingRoom,status:e.target.value})}>
+                {state.roomStatuses.map(s=><option key={s.code} value={s.code}>{s.code} — {s.label}</option>)}
+              </Select>
+            </Field>
+            <Button className="mt-2" onClick={()=>saveRoom(editingRoom)}>Save room</Button>
+          </div>
+        </Modal>
+      )}
+
+      {showTypeModal && (
+        <AddTypeModal onClose={()=>setShowTypeModal(false)} onSave={(t)=>{saveType(t);setShowTypeModal(false);}} />
+      )}
+    </div>
+  );
+}
+
+function AddTypeModal({ onClose, onSave }) {
+  const [t, setT] = useState({ name:"", code:"", color:"#FF6B00", baseRate:150000, maxAdult:2, maxChild:1 });
+  return (
+    <Modal title="Add Room Type" onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <Field label="Name"><TextInput value={t.name} onChange={e=>setT({...t,name:e.target.value})}/></Field>
+        <Field label="Code"><TextInput value={t.code} onChange={e=>setT({...t,code:e.target.value})}/></Field>
+        <Field label="Base rate (IDR)"><TextInput type="number" value={t.baseRate} onChange={e=>setT({...t,baseRate:Number(e.target.value)})}/></Field>
+        <Field label="Color"><input type="color" value={t.color} onChange={e=>setT({...t,color:e.target.value})} className="w-10 h-9 rounded border"/></Field>
+        <Button onClick={()=>onSave(t)}>Save type</Button>
+      </div>
+    </Modal>
+  );
+}
+
+function RolesTab({ state, branding, updateState }) {
+  const [newRoleName, setNewRoleName] = useState("");
+
+  const togglePermission = (role, moduleKey) => {
+    if (role.isMaster) return; // Master always has full access, not editable
+    const has = role.permissions.includes(moduleKey);
+    const permissions = has ? role.permissions.filter(k=>k!==moduleKey) : [...role.permissions, moduleKey];
+    updateState(s => logAction({...s, roles: s.roles.map(r=>r.id===role.id?{...r,permissions}:r)}, "Master", "Updated role permissions", `${role.name} → ${moduleKey} ${has?"removed":"added"}`));
+  };
+
+  const addRole = () => {
+    if (!newRoleName.trim()) return;
+    updateState(s => logAction({...s, roles: [...s.roles, { id: uid("role"), name: newRoleName.trim(), isMaster: false, permissions: ["dashboard"] }]}, "Master", "Created role", newRoleName));
+    setNewRoleName("");
+  };
+
+  const deleteRole = (role) => {
+    if (role.isMaster) return;
+    const inUse = state.employees.some(e => e.role === role.name);
+    if (inUse) { alert("Tidak bisa menghapus role yang masih dipakai oleh karyawan. Pindahkan karyawan ke role lain dulu."); return; }
+    updateState(s => logAction({...s, roles: s.roles.filter(r=>r.id!==role.id)}, "Master", "Deleted role", role.name));
+  };
+
+  return (
+    <Card className="p-5 overflow-x-auto">
+      <div className="flex items-center justify-between mb-4">
+        <div>
+          <p className="font-bold" style={{color:branding.charcoal}}>Roles & Module Access</p>
+          <p className="text-xs" style={{color:"#a39c8f"}}>Centang modul yang boleh diakses tiap role. Master selalu memiliki akses penuh dan tidak bisa diubah.</p>
+        </div>
+        <div className="flex gap-2">
+          <TextInput placeholder="Nama role baru" value={newRoleName} onChange={e=>setNewRoleName(e.target.value)} />
+          <Button variant="ghost" onClick={addRole}><Plus size={14}/> Add role</Button>
+        </div>
+      </div>
+      <table className="text-sm w-full">
+        <thead>
+          <tr>
+            <th className="text-left px-3 py-2 sticky left-0 bg-white" style={{color:"#a39c8f"}}>Role</th>
+            {ALL_MODULES.map(m => <th key={m.key} className="px-2 py-2 text-center text-[11px] font-semibold" style={{color:"#a39c8f"}}>{m.label}</th>)}
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {state.roles.map(role => (
+            <tr key={role.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+              <td className="px-3 py-2 font-semibold" style={{color:branding.charcoal}}>
+                {role.name}{role.isMaster && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded-full" style={{background:"var(--beige)"}}>full access</span>}
+              </td>
+              {ALL_MODULES.map(m => {
+                const checked = role.isMaster || role.permissions.includes(m.key);
+                return (
+                  <td key={m.key} className="text-center px-2 py-2">
+                    <input type="checkbox" checked={checked} disabled={role.isMaster} onChange={()=>togglePermission(role, m.key)}
+                      style={{ accentColor: branding.primary, width:16, height:16 }} />
+                  </td>
+                );
+              })}
+              <td className="text-right px-2">
+                {!role.isMaster && <button onClick={()=>deleteRole(role)} className="p-1.5 rounded hover:bg-black/5"><Trash2 size={14}/></button>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function PeopleTab({ state, branding, updateState }) {
+  const [editingEmp, setEditingEmp] = useState(null);
+  const [newDept, setNewDept] = useState("");
+
+  const addDept = () => {
+    if (!newDept.trim()) return;
+    updateState(s => logAction({...s, departments:[...s.departments, {id:uid("dp"), name:newDept.trim()}]}, "Master", "Created department", newDept));
+    setNewDept("");
+  };
+  const deleteDept = (dept) => {
+    const inUse = state.employees.some(e => e.dept === dept.id);
+    if (inUse) { alert("Tidak bisa menghapus divisi yang masih punya karyawan. Pindahkan karyawan dulu."); return; }
+    updateState(s => logAction({...s, departments: s.departments.filter(d=>d.id!==dept.id)}, "Master", "Deleted department", dept.name));
+  };
+  const saveEmp = (emp) => {
+    updateState(s => {
+      const exists = s.employees.some(e=>e.id===emp.id);
+      const employees = exists ? s.employees.map(e=>e.id===emp.id?emp:e) : [...s.employees, {...emp, id: uid("emp")}];
+      return logAction({...s, employees}, "Master", exists?"Edited employee":"Created employee", emp.name);
+    });
+    setEditingEmp(null);
+  };
+  const toggleStatus = (emp) => saveEmp({...emp, status: emp.status==="Active"?"Inactive":"Active"});
+
+  return (
+    <div className="flex flex-col gap-5">
+      <Card className="p-5">
+        <p className="font-bold mb-3" style={{color:branding.charcoal}}>Departments</p>
+        <div className="flex flex-wrap gap-2 mb-3">
+          {state.departments.map(d=>(
+            <span key={d.id} className="px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2" style={{background:"var(--beige)", color:branding.charcoal}}>
+              {d.name}
+              <button onClick={()=>deleteDept(d)} className="hover:opacity-70"><X size={11}/></button>
+            </span>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <TextInput placeholder="New department name" value={newDept} onChange={e=>setNewDept(e.target.value)} className="flex-1"/>
+          <Button variant="ghost" onClick={addDept}><Plus size={14}/> Add</Button>
+        </div>
+      </Card>
+
+      <Card className="p-5">
+        <div className="flex items-center justify-between mb-3">
+          <p className="font-bold" style={{color:branding.charcoal}}>Employees by Division</p>
+          <Button variant="ghost" onClick={()=>setEditingEmp({ id: uid("tmp"), name:"", role:"Receptionist", dept: state.departments[0]?.id, username:"", password:"", status:"Active" })}><Plus size={14}/> Add employee</Button>
+        </div>
+        <div className="flex flex-col gap-5">
+          {state.departments.map(dept => {
+            const deptEmployees = state.employees.filter(e => e.dept === dept.id);
+            return (
+              <div key={dept.id}>
+                <p className="text-xs font-bold uppercase mb-2 px-1" style={{color:"#a39c8f"}}>{dept.name} ({deptEmployees.length})</p>
+                {deptEmployees.length === 0 ? (
+                  <p className="text-sm px-1 pb-2" style={{color:"#c9c2b5"}}>No accounts yet for this division.</p>
+                ) : (
+                  <table className="w-full text-sm mb-1">
+                    <thead><tr className="text-left" style={{color:"#a39c8f"}}><th className="py-1.5 w-1/4">Name</th><th className="w-1/4">Role</th><th className="w-1/4">Username</th><th>Status</th><th></th></tr></thead>
+                    <tbody>
+                      {deptEmployees.map(e=>(
+                        <tr key={e.id} className="border-t" style={{borderColor:"var(--beige)"}}>
+                          <td className="py-2 font-semibold">{e.name}</td>
+                          <td>{e.role}</td>
+                          <td className="font-mono text-xs">{e.username}</td>
+                          <td>
+                            <button onClick={()=>toggleStatus(e)} className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: e.status==="Active" ? "#E8F5E9":"#FFEBEE", color: e.status==="Active"? branding.secondary : "#C62828" }}>
+                              {e.status}
+                            </button>
+                          </td>
+                          <td className="text-right"><button onClick={()=>setEditingEmp(e)} className="p-1.5 rounded hover:bg-black/5"><Pencil size={14}/></button></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      {editingEmp && (
+        <Modal title={editingEmp.name ? "Edit Employee" : "Add Employee"} onClose={()=>setEditingEmp(null)}>
+          <div className="flex flex-col gap-3">
+            <Field label="Full name"><TextInput value={editingEmp.name} onChange={e=>setEditingEmp({...editingEmp,name:e.target.value})}/></Field>
+            <Field label="Role">
+              <Select value={editingEmp.role} onChange={e=>setEditingEmp({...editingEmp,role:e.target.value})}>
+                {state.roles.map(r=><option key={r.id}>{r.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Department">
+              <Select value={editingEmp.dept} onChange={e=>setEditingEmp({...editingEmp,dept:e.target.value})}>
+                {state.departments.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Username"><TextInput value={editingEmp.username} onChange={e=>setEditingEmp({...editingEmp,username:e.target.value})}/></Field>
+            <Field label="Password"><TextInput type="text" value={editingEmp.password || ""} onChange={e=>setEditingEmp({...editingEmp,password:e.target.value})} placeholder="Set login password"/></Field>
+            <Button onClick={()=>saveEmp(editingEmp)} disabled={!editingEmp.username.trim() || !(editingEmp.password||"").trim()}>Save employee</Button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function AuditTab({ state, branding }) {
+  return (
+    <Card className="p-5">
+      <p className="font-bold mb-3" style={{color:branding.charcoal}}>Recent activity</p>
+      <div className="flex flex-col divide-y" style={{borderColor:"var(--beige)"}}>
+        {state.auditLog.length===0 && <p className="text-sm py-4" style={{color:"#a39c8f"}}>No actions recorded yet — changes you make in Master Settings will appear here.</p>}
+        {state.auditLog.map(l=>(
+          <div key={l.id} className="py-2.5 text-sm flex items-center justify-between">
+            <div><span className="font-semibold">{l.actor}</span> — {l.action} <span style={{color:"#a39c8f"}}>{l.detail}</span></div>
+            <span className="text-xs" style={{color:"#a39c8f"}}>{new Date(l.time).toLocaleString()}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+/* -------------------------------- App shell -------------------------------- */
+
+function App() {
+  const [rawState, persist, syncStatus, setRawState] = usePersistentState();
+  const state = rawState ? migrateMasterCredentials(rawState) : rawState;
+  const [user, setUser] = useState(null);
+  const [active, setActive] = useState("dashboard");
+  const [checkinBooking, setCheckinBooking] = useState(null);
+  const [chartBooking, setChartBooking] = useState(null);
+  const [showNewBooking, setShowNewBooking] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const updateState = useCallback((updater) => {
+    if (!state) return;
+    const next = typeof updater === "function" ? updater(state) : updater;
+    persist(next);
+  }, [state, persist]);
+
+  if (!state) {
+    return (
+      <div className="min-h-screen flex items-center justify-center" style={{background:"#FDFBF7"}}>
+        <Loader2 className="animate-spin" size={28} style={{color:"#FF6B00"}}/>
+      </div>
+    );
+  }
+
+  const branding = state.branding;
+  const cssVars = {
+    "--primary": branding.primary,
+    "--secondary": branding.secondary,
+    "--cream": branding.cream,
+    "--beige": branding.beige,
+    "--charcoal": branding.charcoal,
+  };
+
+  if (!user) {
+    return (
+      <div style={cssVars}>
+        <LoginScreen employees={state.employees} branding={branding} onLogin={setUser} />
+      </div>
+    );
+  }
+
+  const roleDef = state.roles.find(r => r.name === user.role);
+  const allowed = roleDef ? (roleDef.isMaster ? "all" : roleDef.permissions) : ["dashboard"];
+
+  const deleteBooking = (booking) => {
+    updateState(s => {
+      const bookings = s.bookings.filter(b => b.id !== booking.id);
+      // free the room if this booking currently occupies it
+      const rooms = booking.roomId
+        ? s.rooms.map(r => r.id === booking.roomId && r.status === "OCC" ? { ...r, status: "VD" } : r)
+        : s.rooms;
+      return logAction({ ...s, bookings, rooms }, user.name, "Deleted guest data", `${booking.guestName} · ${booking.bid}`);
+    });
+  };
+
+  const completeCheckin = ({ booking, guest, roomId, paymentMethod, deposit }) => {
+    updateState(s => {
+      const bookings = s.bookings.map(b => b.id===booking.id ? {
+        ...b,
+        roomId,
+        guestName: guest.name,
+        bookingName: guest.bookingName,
+        numGuests: guest.numGuests,
+        phone: guest.phone,
+        email: guest.email,
+        homeAddress: guest.homeAddress,
+        origin: guest.origin,
+        nationality: guest.nationality,
+        idType: guest.idType,
+        idNumber: guest.idNumber,
+        purposeOfStay: guest.purposeOfStay,
+        escortedBy: guest.escortedBy,
+        notes: guest.notes,
+        paymentMethod,
+        deposit: deposit || 0,
+        checkInTime: new Date().toISOString(),
+        status: "Checked-in",
+        folioItems: [],
+      } : b);
+      const rooms = s.rooms.map(r => r.id===roomId ? { ...r, status: "OCC" } : r);
+      return logAction({ ...s, bookings, rooms }, user.name, "Completed check-in", `${guest.name} → Room ${rooms.find(r=>r.id===roomId)?.number}`);
+    });
+    setCheckinBooking(null);
+  };
+
+  const updateRoomStatus = (roomId, status) => {
+    updateState(s => {
+      const rooms = s.rooms.map(r => r.id===roomId ? {...r, status} : r);
+      return logAction({...s, rooms}, user.name, "Updated room status", `${rooms.find(r=>r.id===roomId)?.number} → ${status}`);
+    });
+  };
+
+  return (
+    <div style={cssVars} className="flex min-h-screen overflow-x-hidden" >
+      <Sidebar active={active} setActive={setActive} user={user} branding={branding} onLogout={()=>setUser(null)} allowed={allowed} open={sidebarOpen} onClose={()=>setSidebarOpen(false)} />
+      <div className="flex-1 min-h-screen w-full min-w-0" style={{ background: branding.cream }}>
+        <div className="flex items-center justify-between px-4 md:px-6 pt-3 gap-2 print:hidden">
+          <button onClick={()=>setSidebarOpen(true)} className="md:hidden p-2 rounded-lg" style={{background:"var(--beige)"}}>
+            <LayoutGrid size={18} style={{color:branding.charcoal}} />
+          </button>
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full ml-auto" style={{ background: syncStatus==="offline" ? "#FFEBEE" : "#E8F5E9", color: syncStatus==="offline" ? "#C62828" : branding.secondary }}>
+            {syncStatus==="offline" ? <WifiOff size={12}/> : <Wifi size={12}/>}
+            {syncStatus === "syncing" ? "Syncing…" : syncStatus === "offline" ? "Offline — changes not saved" : "Synced"}
+          </span>
+        </div>
+        <div className="px-4 md:px-6 pb-10 pt-2 max-w-[1400px] w-full overflow-x-hidden">
+          {(allowed !== "all" && active !== "master" && !allowed.includes(active)) ? (
+            <Card className="p-10 flex flex-col items-center text-center gap-2">
+              <ShieldCheck size={28} style={{color:"#C62828"}} />
+              <p className="font-bold" style={{color:branding.charcoal}}>Akses ditolak</p>
+              <p className="text-sm" style={{color:"#a39c8f"}}>Role Anda ({user.role}) tidak memiliki izin untuk membuka bagian ini. Hubungi Master Account.</p>
+            </Card>
+          ) : (
+          <>
+          {active === "dashboard" && <Dashboard state={state} branding={branding} />}
+          {active === "roomchart" && <RoomChart state={state} branding={branding} onSelectBooking={setChartBooking} onOpenCheckin={setCheckinBooking} />}
+          {active === "bookings" && <BookingList state={state} branding={branding} onOpenCheckin={setCheckinBooking} isMaster={allowed==="all"} onDelete={deleteBooking} />}
+          {active === "checkin" && (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <h1 className="text-2xl font-extrabold" style={{ color: branding.charcoal }}>Check-In</h1>
+                <Button onClick={()=>setShowNewBooking(true)}><Plus size={16}/> New Walk-in / Reservation</Button>
+              </div>
+              <p className="text-sm" style={{color:"#8a8378"}}>Tamu walk-in yang datang langsung bisa dibuatkan reservasi baru di sini, atau pilih booking pending/confirmed di bawah untuk mulai check-in.</p>
+              <BookingList state={{...state, bookings: state.bookings.filter(b=>b.status==="Confirmed"||b.status==="Pending")}} branding={branding} onOpenCheckin={setCheckinBooking} isMaster={allowed==="all"} onDelete={deleteBooking} />
+            </div>
+          )}
+          {active === "guestlist" && <GuestList state={state} branding={branding} isMaster={allowed==="all"} onDelete={deleteBooking} />}
+          {active === "roomsummary" && <RoomSummary state={state} branding={branding} updateState={updateState} isMaster={user.role==="Master"} />}
+          {active === "folio" && <Folio state={state} branding={branding} updateState={updateState} actor={user.name} />}
+          {active === "housekeeping" && <Housekeeping state={state} branding={branding} onUpdateRoomStatus={updateRoomStatus} />}
+          {active === "maintenance" && <Maintenance state={state} branding={branding} updateState={updateState} actor={user.name} />}
+          {active === "finance" && <Finance state={state} branding={branding} />}
+          {active === "invoice" && <InvoiceInventory state={state} branding={branding} updateState={updateState} actor={user.name} />}
+          {active === "master" && allowed === "all" && <MasterSettings state={state} branding={branding} updateState={updateState} />}
+          </>
+          )}
+        </div>
+      </div>
+
+      {checkinBooking && (
+        <CheckinFlow booking={checkinBooking} state={state} branding={branding} onClose={()=>setCheckinBooking(null)} onComplete={completeCheckin} />
+      )}
+
+      {showNewBooking && (
+        <NewBookingModal
+          state={state}
+          branding={branding}
+          onClose={()=>setShowNewBooking(false)}
+          onCreate={(booking) => {
+            updateState(s => logAction({ ...s, bookings: [...s.bookings, booking] }, user.name, "Created walk-in booking", `${booking.guestName} · ${booking.bid}`));
+            setShowNewBooking(false);
+            setCheckinBooking(booking);
+          }}
+        />
+      )}
+
+      {chartBooking && (
+        <Modal title={chartBooking.bid} onClose={()=>setChartBooking(null)}>
+          <div className="flex flex-col gap-2 text-sm">
+            <div><span style={{color:"#a39c8f"}}>Guest</span><p className="font-bold">{chartBooking.guestName}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Room</span><p className="font-bold">{state.rooms.find(r=>r.id===chartBooking.roomId)?.number}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Dates</span><p className="font-bold">{fmtDate(chartBooking.checkIn)} – {fmtDate(chartBooking.checkOut)}</p></div>
+            <div><span style={{color:"#a39c8f"}}>Status</span><p className="font-bold">{chartBooking.status}, {chartBooking.paymentStatus}</p></div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+try {
+  const root = ReactDOM.createRoot(document.getElementById("root"));
+  root.render(<App />);
+} catch (err) {
+  const box = document.getElementById("boot-error");
+  box.style.display = "block";
+  box.innerHTML += "<div>" + err.message + "</div>";
+}
+</script>
+</body>
+</html>
